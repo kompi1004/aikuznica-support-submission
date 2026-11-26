@@ -1,0 +1,148 @@
+"""A bounded model/tool loop, independent from HTTP and database transactions."""
+
+import asyncio
+from copy import deepcopy
+from dataclasses import dataclass
+import json
+from time import perf_counter
+
+from .evidence import Evidence
+from .prompt import SYSTEM_PROMPT
+from .provider import ChatModel
+from .schemas import SCHEMAS, ToolInputError, tool_definitions, validate
+from .tools import SearchTools
+
+
+@dataclass
+class TurnResult:
+    response: dict
+    trace: list[dict]
+    usage: list[dict]
+    latency_ms: int
+
+
+class AgentError(Exception):
+    """Safe error code plus internal measurements, not a fabricated LLM answer."""
+
+    def __init__(self, code, trace=None, usage=None):
+        super().__init__(code)
+        self.code = code
+        self.trace = trace or []
+        self.usage = usage or []
+
+
+def _reject_constant(value):
+    raise ToolInputError("non_json_constant")
+
+
+class ConsultationEngine:
+    def __init__(self, model: ChatModel, tools: SearchTools, *, max_rounds=8,
+                 timeout_seconds=60, tool_timeout_seconds=10, max_tool_chars=60000,
+                 max_context_chars=60000):
+        if min(max_rounds, timeout_seconds, tool_timeout_seconds, max_tool_chars, max_context_chars) <= 0:
+            raise ValueError("positive_limits_required")
+        self.model, self.tools = model, tools
+        self.max_rounds = max_rounds
+        self.timeout_seconds = timeout_seconds
+        self.tool_timeout_seconds = tool_timeout_seconds
+        self.max_tool_chars = max_tool_chars
+        self.max_context_chars = max_context_chars
+
+    async def run(self, message: str, *, history=None, requirements=None) -> TurnResult:
+        if not isinstance(message, str) or not message.strip() or len(message) > 12000:
+            raise AgentError("invalid_message")
+        history, requirements = deepcopy(history or []), deepcopy(requirements or {})
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        # Never replay system/tool roles or the model's raw protocol from public history.
+        users = []
+        for entry in history:
+            if entry.get("role") not in {"user", "assistant"} or not isinstance(entry.get("text"), str):
+                raise AgentError("invalid_history")
+            content = entry["text"]
+            if entry["role"] == "assistant":
+                # Keep card identity for follow-ups such as "the second option".
+                # Historical prices are deliberately not replayed as current facts.
+                content = json.dumps({"text": content, "previous_offers": [
+                    {key: offer.get(key) for key in ("offer_id", "group_id", "name")}
+                    for offer in entry.get("offers", [])
+                ]}, ensure_ascii=False)
+            messages.append({"role": entry["role"], "content": content})
+            if entry["role"] == "user":
+                users.append(entry["text"])
+        messages.append({"role": "user", "content": json.dumps(
+            {"saved_requirements": requirements, "message": message}, ensure_ascii=False)})
+        users.append(message)
+        if len(json.dumps(messages, ensure_ascii=False)) > self.max_context_chars:
+            raise AgentError("context_limit")
+        trace, usage = [], []
+        started = perf_counter()
+        try:
+            response = await asyncio.wait_for(self._loop(messages, requirements, users, trace, usage),
+                                              timeout=self.timeout_seconds)
+        except asyncio.TimeoutError:
+            raise AgentError("turn_timeout", trace, usage) from None
+        return TurnResult(response, trace, usage, round((perf_counter() - started) * 1000))
+
+    async def _loop(self, messages, requirements, users, trace, usage):
+        evidence, cache = Evidence(), {}
+        for round_number in range(1, self.max_rounds + 1):
+            if len(json.dumps(messages, ensure_ascii=False)) > self.max_context_chars:
+                raise AgentError("context_limit", trace, usage)
+            started = perf_counter()
+            try:
+                reply = await self.model.complete(deepcopy(messages), tool_definitions())
+            except Exception:
+                trace.append({"kind": "model", "round": round_number, "status": "unavailable"})
+                raise AgentError("model_unavailable", trace, usage) from None
+            usage.append({"model": reply.model, **reply.usage})
+            trace.append({"kind": "model", "round": round_number, "status": "ok",
+                          "latency_ms": round((perf_counter() - started) * 1000)})
+            if len(reply.calls) != 1:
+                # parallel_tool_calls=False is intentional: no unordered finalization/state writes.
+                raise AgentError("invalid_model_protocol", trace, usage)
+            call = reply.calls[0]
+            if (not isinstance(call.call_id, str) or not call.call_id or
+                    not isinstance(call.arguments, str) or len(call.arguments) > 20000):
+                raise AgentError("invalid_model_protocol", trace, usage)
+            messages.append({"role": "assistant", "content": None, "tool_calls": [{
+                "id": call.call_id, "type": "function", "function": {
+                    "name": call.name, "arguments": call.arguments}}]})
+            started = perf_counter()
+            cached = False
+            try:
+                if call.name not in SCHEMAS:
+                    raise ToolInputError("unknown_tool")
+                args = json.loads(call.arguments, parse_constant=_reject_constant)
+                validate(args, SCHEMAS[call.name])
+                if call.name == "finish_consultation":
+                    response = evidence.finish(args, requirements, users)
+                    trace.append({"kind": "tool", "name": call.name, "status": "ok"})
+                    return response
+                key = call.name + json.dumps(args, sort_keys=True, ensure_ascii=False)
+                if key in cache:
+                    result = cache[key]
+                    cached = True
+                else:
+                    raw = await asyncio.wait_for(self.tools.execute(call.name, args),
+                                                 timeout=self.tool_timeout_seconds)
+                    # Refuse oversized results before accepting their evidence. Ask for a narrower query.
+                    if len(json.dumps(raw, ensure_ascii=False)) > self.max_tool_chars:
+                        raise ToolInputError("tool_result_too_large_narrow_query")
+                    result = evidence.ingest(call.name, raw)
+                    cache[key] = result
+                output = {"ok": True, "data": result}
+            except ToolInputError as exc:
+                output = {"ok": False, "error": "invalid_arguments_or_evidence", "detail": str(exc)}
+            except (ValueError, TypeError, KeyError, AttributeError):
+                # Fixed code only; never feed exceptions from a database/provider to the model.
+                output = {"ok": False, "error": "invalid_arguments_or_evidence",
+                          "hint": "Проверь формат, ID и источники; сузь запрос. Для требований нужна точная цитата клиента."}
+            except Exception:
+                output = {"ok": False, "error": "tool_unavailable",
+                          "hint": "Не придумывай результат. Повтори другой запрос или честно обозначь нехватку данных."}
+            trace.append({"kind": "tool", "name": call.name, "arguments": call.arguments,
+                          "status": "ok" if output["ok"] else output["error"], "cached": cached,
+                          "latency_ms": round((perf_counter() - started) * 1000)})
+            messages.append({"role": "tool", "tool_call_id": call.call_id,
+                             "content": json.dumps(output, ensure_ascii=False)})
+        raise AgentError("step_limit", trace, usage)
