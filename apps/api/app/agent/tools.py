@@ -1,4 +1,4 @@
-"""Bind Matvey's existing search functions. This module contains no search index."""
+"""Bind the three search tools to the consultation engine."""
 
 from dataclasses import dataclass
 from typing import Awaitable, Callable
