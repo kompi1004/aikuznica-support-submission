@@ -1,0 +1,27 @@
+# Local research tools and working notes are not part of the product.
+.asr-runtime/
+.research/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+dist/
+.next/
+coverage/
+.env
+.env.*
+!.env.example
+data/local/
+data/indexes/
+data/processed/
+var/
+logs/
+*.sqlite
+*.sqlite3
+*.db
+.DS_Store
+Thumbs.db
