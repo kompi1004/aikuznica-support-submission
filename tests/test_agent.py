@@ -75,6 +75,23 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result.usage), 3)
         self.assertEqual(result.usage[0]["model"], "test-double")
 
+    async def test_exact_offer_and_feature_source_can_be_returned_together(self):
+        tools = tools_for()
+        tools.search_knowledge.return_value = {"passages": [{
+            "source_id": "edition-doc", "title": "Тест редакции LT", "url": "https://example.org/lt",
+            "service": "product", "text": "В тестовой редакции LT подтверждён экспорт DWG.",
+        }]}
+        model = ScriptedModel(
+            call("get_product_options", group_id=None, offer_id="test-offer", limit=1),
+            call("search_knowledge", query="Тест LT экспорт DWG", group_ids=["test-group"], service=None, limit=3),
+            finish(status="answer", text="Для редакции LT подтверждён экспорт DWG.",
+                   offer_ids=["test-offer"], source_ids=["edition-doc"]),
+        )
+        result = await ConsultationEngine(model, tools).run("Позиция test-offer поддерживает экспорт DWG?")
+        self.assertEqual(result.response["offers"][0]["offer_id"], "test-offer")
+        self.assertEqual({source["source_id"] for source in result.response["sources"]},
+                         {"edition-doc", "catalog:test-snapshot:test-offer"})
+
     async def test_zero_price_and_false_availability_cannot_become_free_or_available(self):
         for price, availability in [("0.00", True), ("0.00", False), ("100.00", False), ("100.00", None)]:
             with self.subTest(price=price, availability=availability):
