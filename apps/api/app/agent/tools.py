@@ -11,13 +11,14 @@ class SearchTools:
     get_product_options: Callable[..., Awaitable[dict]]
     search_knowledge: Callable[..., Awaitable[dict]]
 
-    async def execute(self, name: str, arguments: dict) -> dict:
+    async def execute(self, name: str, arguments: dict, *, license_conditions=None) -> dict:
         if name == "search_products":
             return await self.search_products(**arguments, filters=None)
         if name == "get_product_options":
             if (arguments["group_id"] is None) == (arguments["offer_id"] is None):
                 raise ToolInputError("provide_exactly_one_product_identifier")
-            return await self.get_product_options(**arguments, filters=None)
+            filters = {"license_conditions": license_conditions} if license_conditions else None
+            return await self.get_product_options(**arguments, filters=filters)
         if name == "search_knowledge":
             return await self.search_knowledge(**arguments)
         raise ToolInputError("unknown_tool")
