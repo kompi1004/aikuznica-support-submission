@@ -9,9 +9,28 @@ import unittest
 from xml.etree.ElementTree import ParseError
 
 from test_agent import ScriptedModel, call, finish
+from apps.api.app.catalog.licensing import customer_conditions, license_issues
 
 
 DSN = os.getenv("SUPPORT_DATA_TEST_DSN")
+
+
+class LicenseConditionTests(unittest.TestCase):
+    def test_update_period_does_not_set_the_license_duration(self):
+        self.assertEqual(customer_conditions(["Нужен MDaemon с обновлениями на год."]), {})
+
+    def test_follow_up_replaces_explicit_license_duration(self):
+        self.assertEqual(customer_conditions([
+            "Нужна годовая лицензия для 10 пользователей.",
+            "Теперь бессрочная лицензия для 5 пользователей.",
+        ]), {"term": "perpetual", "users": 5})
+
+    def test_quantity_on_price_does_not_prove_device_capacity(self):
+        offer = {"name": "Цена за 1 ПК", "description": "Минимальная покупка: от 16 шт."}
+        self.assertEqual(license_issues(offer, {"devices": 1, "order": 12}), [
+            {"field": "количество компьютеров или узлов", "status": "unknown"},
+            {"field": "размер заказа", "status": "mismatch"},
+        ])
 
 
 @unittest.skipUnless(DSN, "Set SUPPORT_DATA_TEST_DSN to a test DB seeded with catalog and knowledge")
@@ -101,6 +120,66 @@ class SearchDataTests(unittest.TestCase):
         self.assertEqual(result.response["status"], "recommendation")
         self.assertEqual(result.response["offers"][0]["price"], "61698")
         self.assertEqual(result.response["sources"][0]["source_id"], "catalog:2026-11-25 14:12:19575")
+
+    def test_group_license_conditions_are_applied_before_the_result_limit(self):
+        async def check():
+            conditions = customer_conditions([
+                "Нужны чертежи DWG. Нельзя использовать сетевую лицензию. Ищем локальный бессрочный вариант.",
+            ])
+            self.assertEqual(conditions, {"term": "perpetual", "mode": "local"})
+            matching = (await self.catalog.get_product_options(
+                group_id="39952", filters={"license_conditions": conditions}, limit=2))["offers"]
+            self.assertEqual(len(matching), 2)
+            for offer in matching:
+                self.assertIn("локальная", offer["name"])
+                self.assertFalse(license_issues(offer, conditions))
+            annual = (await self.catalog.get_product_options(offer_id="532977"))["offers"][0]
+            self.assertEqual(license_issues(annual, conditions), [{"field": "срок лицензии", "status": "mismatch"}])
+            protection = (await self.catalog.get_product_options(group_id="419620", filters={
+                "license_conditions": customer_conditions(["12 рабочих станций, Windows, новая лицензия на два года"])
+            }, limit=2))["offers"]
+            self.assertIn("503504", {offer["offer_id"] for offer in protection})
+            self.assertNotIn("503505", {offer["offer_id"] for offer in protection})
+        self.run_async(check())
+
+    def test_agent_rejects_recommendation_for_real_offer_with_minimum_purchase(self):
+        from apps.api.app.agent import ConsultationEngine, SearchTools
+
+        model = ScriptedModel(
+            call("get_product_options", group_id=None, offer_id="451862", limit=1),
+            finish(status="recommendation", offer_ids=["451862"]),
+            finish(status="answer", offer_ids=["451862"],
+                   source_ids=["catalog:2026-11-25 14:12:451862"],
+                   text="Для этой позиции минимальная покупка — 16000 штук."),
+        )
+        engine = ConsultationEngine(model, SearchTools(
+            self.catalog.search_products, self.catalog.get_product_options, self.knowledge.search_knowledge))
+        result = self.run_async(engine.run("Подходит ли позиция 451862? Заказываем 12 штук."))
+        self.assertEqual(result.response["status"], "answer")
+        self.assertEqual(result.response["offers"][0]["offer_id"], "451862")
+        self.assertNotIn("license_issues", result.response["offers"][0])
+        self.assertTrue(any(row["status"] == "invalid_arguments_or_evidence" for row in result.trace))
+        self.assertTrue(any("offer_license_conditions_not_confirmed" in (m.get("content") or "")
+                            for m in model.messages[-1] if m["role"] == "tool"))
+
+    def test_exact_sku_card_can_be_shown_with_unknown_platform(self):
+        from apps.api.app.agent import ConsultationEngine, SearchTools
+
+        sku = "g2027-lt-лок-пост-11-20"
+        model = ScriptedModel(
+            call("search_products", query=sku, limit=2),
+            call("get_product_options", group_id=None, offer_id="532973", limit=1),
+            call("search_knowledge", query="GStarCAD 2027 LT Linux", group_ids=["39952"], service=None, limit=3),
+            finish(status="clarify", text="Для этой позиции нужно подтвердить поддержку Linux.",
+                   offer_ids=["532973"]),
+        )
+        engine = ConsultationEngine(model, SearchTools(
+            self.catalog.search_products, self.catalog.get_product_options, self.knowledge.search_knowledge))
+        result = self.run_async(engine.run(f"Артикул {sku}. Подойдёт для Linux?"))
+        self.assertEqual(result.response["status"], "clarify")
+        self.assertEqual(result.response["offers"][0]["offer_id"], "532973")
+        self.assertIn('"field": "платформа", "status": "unknown"', " ".join(
+            m.get("content") or "" for m in model.messages[-1] if m["role"] == "tool"))
 
     def test_failed_candidate_keeps_active_snapshot_and_new_candidate_replaces_it(self):
         import psycopg

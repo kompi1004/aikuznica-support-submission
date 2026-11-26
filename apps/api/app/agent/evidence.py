@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 import re
 from urllib.parse import urlsplit
 
+from ..catalog.licensing import license_issues
 from .schemas import ToolInputError
 
 UNKNOWN = {"", "другое или отсутствует", "не определено", "не определен", "неизвестно"}
@@ -57,29 +58,36 @@ def normalize_offer(raw, snapshot):
 
 
 class Evidence:
-    def __init__(self):
+    def __init__(self, *, license_conditions=None):
         self.offers = {}
         self.sources = {}
         self.offer_sources = {}
+        self.license_conditions = license_conditions or {}
+        self.license_checks = {}
 
     def ingest(self, name, result):
         """Commit only fully validated results; never partially admit broken data."""
         if not isinstance(result, dict):
             raise ToolInputError("invalid_search_result")
         result = deepcopy(result)
-        offers, sources, offer_sources = {}, {}, {}
+        offers, sources, offer_sources, checks = {}, {}, {}, {}
         if name == "get_product_options":
             if not isinstance(result.get("offers"), list):
                 raise ToolInputError("offers_required")
-            result["offers"] = [normalize_offer(raw, result.get("catalog_snapshot"))
-                                for raw in result["offers"]]
-            for offer in result["offers"]:
+            tool_offers = []
+            for raw in result["offers"]:
+                offer = normalize_offer(raw, result.get("catalog_snapshot"))
                 key = offer["offer_id"]
                 source_id = f"catalog:{offer['catalog_snapshot']}:{key}"
                 offers[key] = offer
                 offer_sources[key] = source_id
                 sources[source_id] = {"source_id": source_id, "title": offer["name"],
                                       "url": offer["url"], "service": "store"}
+                checks[key] = license_issues(raw, self.license_conditions)
+                terms = raw.get("description")
+                tool_offers.append({**offer, "license_issues": checks[key],
+                                    "catalog_terms": terms[:1200] if isinstance(terms, str) else None})
+            result["offers"] = tool_offers
             result["sources"] = list(sources.values())
         elif name == "search_products":
             if not isinstance(result.get("products"), list):
@@ -95,6 +103,7 @@ class Evidence:
         self.offers.update(offers)
         self.sources.update(sources)
         self.offer_sources.update(offer_sources)
+        self.license_checks.update(checks)
         return result
 
     @staticmethod
@@ -118,6 +127,8 @@ class Evidence:
             raise ToolInputError("source_must_be_retrieved_this_turn")
         if args["status"] == "recommendation" and not offer_ids:
             raise ToolInputError("recommendation_requires_offers")
+        if args["status"] == "recommendation" and any(self.license_checks[key] for key in offer_ids):
+            raise ToolInputError("offer_license_conditions_not_confirmed")
         if args["status"] == "answer" and not source_ids:
             raise ToolInputError("factual_answer_requires_sources")
         if MONEY.search(args["text"]) or URL.search(args["text"]):

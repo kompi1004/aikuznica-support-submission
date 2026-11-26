@@ -4,6 +4,7 @@ from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 
 from ..search_terms import bounded_limit, search_terms
+from .licensing import license_issues
 
 
 ACTIVE = """
@@ -96,19 +97,35 @@ class CatalogSearch:
     async def get_product_options(self, group_id=None, offer_id=None, filters=None, limit=10):
         if (group_id is None) == (offer_id is None):
             raise ValueError("Provide exactly one group_id or offer_id")
+        if filters is not None and not isinstance(filters, dict):
+            raise ValueError("Catalog filters must be an object")
+        filters = dict(filters or {})
+        required = filters.pop("license_conditions", {})
+        limit = bounded_limit(limit)
         values = {**filter_values(filters), "group_id": group_id, "offer_id": offer_id,
-                  "limit": bounded_limit(limit)}
+                  "limit": None if required and group_id is not None else limit,
+                  "prioritize_purchase": bool(required)}
         date, rows = await self._read("""
-            SELECT offer_id, group_id, name, vendor, vendor_code, url, price, currency, availability, params
+            SELECT offer_id, group_id, name, vendor, vendor_code, url, price, currency, availability, params,
+                   left(description, 1200) AS description
             FROM support_data.offers
             WHERE snapshot_id = %(snapshot_id)s
               AND (group_id = %(group_id)s::text OR offer_id = %(offer_id)s::text)
             """ + FILTERS + """
-            ORDER BY position LIMIT %(limit)s
+            ORDER BY CASE WHEN %(prioritize_purchase)s THEN availability END DESC NULLS LAST, position
+            LIMIT %(limit)s
             """, values)
+        offers, warnings = [], [] if date else ["catalog_not_ready"]
         for row in rows:
+            if group_id is not None and license_issues(row, required):
+                continue
             row["catalog_snapshot"] = date
-        return {"offers": rows, "warnings": [] if date else ["catalog_not_ready"], "catalog_snapshot": date}
+            offers.append(row)
+            if len(offers) == limit:
+                break
+        if rows and not offers:
+            warnings.append("no_offers_confirmed_against_license_conditions")
+        return {"offers": offers, "warnings": warnings, "catalog_snapshot": date}
 
     async def _read(self, sql, values):
         # The active pointer and rows are read from the same committed snapshot during a refresh.

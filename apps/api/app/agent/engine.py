@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import json
 from time import perf_counter
 
+from ..catalog.licensing import customer_conditions
 from .evidence import Evidence
 from .prompt import SYSTEM_PROMPT
 from .provider import ChatModel
@@ -97,7 +98,8 @@ class ConsultationEngine:
         return TurnResult(response, trace, usage, round((perf_counter() - started) * 1000))
 
     async def _loop(self, messages, requirements, users, trace, usage):
-        evidence, cache = Evidence(), {}
+        license_conditions = customer_conditions(users)
+        evidence, cache = Evidence(license_conditions=license_conditions), {}
         definitions = tool_definitions()
         finish_only = False
         for round_number in range(1, self.max_rounds + 1):
@@ -154,7 +156,8 @@ class ConsultationEngine:
                         result = cache[key]
                         cached = True
                     else:
-                        raw = await asyncio.wait_for(self.tools.execute(call.name, args),
+                        raw = await asyncio.wait_for(self.tools.execute(call.name, args,
+                                                                        license_conditions=license_conditions),
                                                      timeout=self.tool_timeout_seconds)
                         # Refuse oversized results before accepting their evidence. Ask for a narrower query.
                         if len(json.dumps(raw, ensure_ascii=False)) > self.max_tool_chars:
@@ -167,6 +170,9 @@ class ConsultationEngine:
                     if str(exc) == "put_prices_and_links_in_cards_and_sources":
                         output["hint"] = ("Повтори finish_consultation без сумм и URL в поле text. "
                                           "Сохрани нужные offer_ids и source_ids: интерфейс сам покажет цены и ссылки.")
+                    if str(exc) == "offer_license_conditions_not_confirmed":
+                        output["hint"] = ("Сверь license_issues. Предложи только подтверждённый вариант. "
+                                          "Если подходящих данных нет, объясни расхождение или уточни условие.")
                 except (ValueError, TypeError, KeyError, AttributeError):
                     # Fixed code only; never feed exceptions from a database/provider to the model.
                     output = {"ok": False, "error": "invalid_arguments_or_evidence",
