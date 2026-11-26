@@ -91,14 +91,30 @@ class ChatAPITests(unittest.IsolatedAsyncioTestCase):
             {"group_id": "16940", "name": "MDaemon Messaging Server"},
         ]})
         self.engine = ConsultationEngine(self.model, SearchTools(self.products, self.options, AsyncMock()))
+        self.catalog_ready = AsyncMock(return_value=True)
         app = FastAPI()
-        app.include_router(create_chat_router(engine=self.engine, storage=self.storage))
+        app.include_router(create_chat_router(engine=self.engine, storage=self.storage, catalog_ready=self.catalog_ready))
         self.client = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
         self.addAsyncCleanup(self.client.aclose)
 
     async def post(self, message, request_id="r1", conversation_id=None):
         return await self.client.post("/api/v1/chat", json={
             "conversation_id": conversation_id, "message": message, "request_id": request_id})
+
+    async def test_readiness_uses_catalog_status_and_hides_backend_error_details(self):
+        response = await self.client.get("/api/v1/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ready", "catalog_ready": True})
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.catalog_ready.return_value = False
+        response = await self.client.get("/api/v1/health")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"status": "not_ready", "catalog_ready": False})
+        self.catalog_ready.side_effect = RuntimeError("private connection information")
+        response = await self.client.get("/api/v1/health")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"status": "not_ready", "catalog_ready": False})
+        self.assertEqual(self.model.messages, [])
 
     async def test_second_http_turn_uses_history_and_returns_catalog_card(self):
         first = await self.post("Нужен MDaemon с обновлениями на год")

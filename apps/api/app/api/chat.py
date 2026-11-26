@@ -1,5 +1,6 @@
 """Public chat routes. The composition root supplies the engine and persistent storage."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -75,6 +76,11 @@ class ManagerRequest(BaseModel):
 class SavedManagerRequest(BaseModel):
     manager_request_id: Identifier
     status: Literal["saved"] = "saved"
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ready", "not_ready"]
+    catalog_ready: bool
 
 
 @dataclass(frozen=True)
@@ -184,8 +190,25 @@ AGENT_ERRORS = {
 }
 
 
-def create_chat_router(*, engine: ConsultationEngine, storage: ChatStorage) -> APIRouter:
+def create_chat_router(
+    *, engine: ConsultationEngine, storage: ChatStorage,
+    catalog_ready: Callable[[], Awaitable[bool]] | None = None,
+) -> APIRouter:
     router = APIRouter(prefix="/api/v1", route_class=ChatRoute)
+
+    @router.get("/health", response_model=HealthResponse,
+                responses={503: {"model": HealthResponse}})
+    async def health(response: Response):
+        ready = False
+        if catalog_ready is not None:
+            try:
+                ready = await asyncio.wait_for(catalog_ready(), timeout=2) is True
+            except Exception as exc:
+                logger.warning("Catalog readiness check failed type=%s", type(exc).__name__)
+        response.headers["Cache-Control"] = "no-store"
+        if not ready:
+            response.status_code = 503
+        return HealthResponse(status="ready" if ready else "not_ready", catalog_ready=ready)
 
     @router.post("/chat", response_model=ChatResponse,
                  responses={code: {"model": ChatError} for code in (404, 409, 422, 500, 502, 503, 504)})
