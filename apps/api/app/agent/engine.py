@@ -85,64 +85,83 @@ class ConsultationEngine:
 
     async def _loop(self, messages, requirements, users, trace, usage):
         evidence, cache = Evidence(), {}
+        definitions = tool_definitions()
+        finish_only = False
         for round_number in range(1, self.max_rounds + 1):
             if len(json.dumps(messages, ensure_ascii=False)) > self.max_context_chars:
                 raise AgentError("context_limit", trace, usage)
             started = perf_counter()
+            finalize = finish_only or round_number == self.max_rounds
+            allowed = [tool for tool in definitions
+                       if not finalize or tool["function"]["name"] == "finish_consultation"]
             try:
-                reply = await self.model.complete(deepcopy(messages), tool_definitions())
+                reply = await self.model.complete(deepcopy(messages), deepcopy(allowed))
             except Exception:
                 trace.append({"kind": "model", "round": round_number, "status": "unavailable"})
                 raise AgentError("model_unavailable", trace, usage) from None
             usage.append({"model": reply.model, **reply.usage})
             trace.append({"kind": "model", "round": round_number, "status": "ok",
                           "latency_ms": round((perf_counter() - started) * 1000)})
-            if len(reply.calls) != 1:
-                # parallel_tool_calls=False is intentional: no unordered finalization/state writes.
+            if not 1 <= len(reply.calls) <= 4:
                 raise AgentError("invalid_model_protocol", trace, usage)
-            call = reply.calls[0]
-            if (not isinstance(call.call_id, str) or not call.call_id or
-                    not isinstance(call.arguments, str) or len(call.arguments) > 20000):
-                raise AgentError("invalid_model_protocol", trace, usage)
-            messages.append({"role": "assistant", "content": None, "tool_calls": [{
-                "id": call.call_id, "type": "function", "function": {
-                    "name": call.name, "arguments": call.arguments}}]})
-            started = perf_counter()
-            cached = False
-            try:
-                if call.name not in SCHEMAS:
-                    raise ToolInputError("unknown_tool")
-                args = json.loads(call.arguments, parse_constant=_reject_constant)
-                validate(args, SCHEMAS[call.name])
-                if call.name == "finish_consultation":
-                    response = evidence.finish(args, requirements, users)
-                    trace.append({"kind": "tool", "name": call.name, "status": "ok"})
-                    return response
-                key = call.name + json.dumps(args, sort_keys=True, ensure_ascii=False)
-                if key in cache:
-                    result = cache[key]
-                    cached = True
-                else:
-                    raw = await asyncio.wait_for(self.tools.execute(call.name, args),
-                                                 timeout=self.tool_timeout_seconds)
-                    # Refuse oversized results before accepting their evidence. Ask for a narrower query.
-                    if len(json.dumps(raw, ensure_ascii=False)) > self.max_tool_chars:
-                        raise ToolInputError("tool_result_too_large_narrow_query")
-                    result = evidence.ingest(call.name, raw)
-                    cache[key] = result
-                output = {"ok": True, "data": result}
-            except ToolInputError as exc:
-                output = {"ok": False, "error": "invalid_arguments_or_evidence", "detail": str(exc)}
-            except (ValueError, TypeError, KeyError, AttributeError):
-                # Fixed code only; never feed exceptions from a database/provider to the model.
-                output = {"ok": False, "error": "invalid_arguments_or_evidence",
-                          "hint": "Проверь формат, ID и источники; сузь запрос. Для требований нужна точная цитата клиента."}
-            except Exception:
-                output = {"ok": False, "error": "tool_unavailable",
-                          "hint": "Не придумывай результат. Повтори другой запрос или честно обозначь нехватку данных."}
-            trace.append({"kind": "tool", "name": call.name, "arguments": call.arguments,
-                          "status": "ok" if output["ok"] else output["error"], "cached": cached,
-                          "latency_ms": round((perf_counter() - started) * 1000)})
-            messages.append({"role": "tool", "tool_call_id": call.call_id,
-                             "content": json.dumps(output, ensure_ascii=False)})
+            batch_ids = set()
+            for call in reply.calls:
+                if (not isinstance(call.call_id, str) or not call.call_id or
+                        call.call_id in batch_ids or
+                        not isinstance(call.arguments, str) or len(call.arguments) > 20000):
+                    raise AgentError("invalid_model_protocol", trace, usage)
+                batch_ids.add(call.call_id)
+            messages.append({"role": "assistant", "content": None, "tool_calls": [
+                {"id": call.call_id, "type": "function", "function": {
+                    "name": call.name, "arguments": call.arguments}}
+                for call in reply.calls
+            ]})
+            # Some providers return a batch despite parallel_tool_calls=False.
+            # Execute validated reads in order and return one result per call ID.
+            only_cached_reads = True
+            for call in reply.calls:
+                started = perf_counter()
+                cached = False
+                try:
+                    if len(reply.calls) > 1 and call.name == "finish_consultation":
+                        raise ToolInputError("finish_consultation_must_be_called_alone")
+                    if finalize and call.name != "finish_consultation":
+                        raise ToolInputError("finish_with_current_evidence")
+                    if call.name not in SCHEMAS:
+                        raise ToolInputError("unknown_tool")
+                    args = json.loads(call.arguments, parse_constant=_reject_constant)
+                    validate(args, SCHEMAS[call.name])
+                    if call.name == "finish_consultation":
+                        response = evidence.finish(args, requirements, users)
+                        trace.append({"kind": "tool", "name": call.name, "status": "ok"})
+                        return response
+                    key = call.name + json.dumps(args, sort_keys=True, ensure_ascii=False)
+                    if key in cache:
+                        result = cache[key]
+                        cached = True
+                    else:
+                        raw = await asyncio.wait_for(self.tools.execute(call.name, args),
+                                                     timeout=self.tool_timeout_seconds)
+                        # Refuse oversized results before accepting their evidence. Ask for a narrower query.
+                        if len(json.dumps(raw, ensure_ascii=False)) > self.max_tool_chars:
+                            raise ToolInputError("tool_result_too_large_narrow_query")
+                        result = evidence.ingest(call.name, raw)
+                        cache[key] = result
+                    output = {"ok": True, "data": result}
+                except ToolInputError as exc:
+                    output = {"ok": False, "error": "invalid_arguments_or_evidence", "detail": str(exc)}
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    # Fixed code only; never feed exceptions from a database/provider to the model.
+                    output = {"ok": False, "error": "invalid_arguments_or_evidence",
+                              "hint": "Проверь формат, ID и источники; сузь запрос. Для требований нужна точная цитата клиента."}
+                except Exception:
+                    output = {"ok": False, "error": "tool_unavailable",
+                              "hint": "Не придумывай результат. Повтори другой запрос или честно обозначь нехватку данных."}
+                trace.append({"kind": "tool", "name": call.name, "arguments": call.arguments,
+                              "status": "ok" if output["ok"] else output["error"], "cached": cached,
+                              "latency_ms": round((perf_counter() - started) * 1000)})
+                messages.append({"role": "tool", "tool_call_id": call.call_id,
+                                 "content": json.dumps(output, ensure_ascii=False)})
+                only_cached_reads = only_cached_reads and cached
+            finish_only = finish_only or only_cached_reads
         raise AgentError("step_limit", trace, usage)

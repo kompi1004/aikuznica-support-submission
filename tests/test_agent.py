@@ -219,6 +219,41 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             await ConsultationEngine(model, tools_for(), max_rounds=2).run("Вопрос")
         self.assertEqual(ctx.exception.code, "step_limit")
 
+    async def test_batch_of_reads_returns_each_result_and_defers_finalization(self):
+        tools = tools_for()
+        recommendation = finish(status="recommendation", offer_ids=["test-offer"])
+        batch = ModelReply([
+            ToolCall("search", "search_products", json.dumps({"query": "test", "limit": 2})),
+            ToolCall("options", OPTIONS[0], json.dumps(OPTIONS[1])),
+            ToolCall("early-finish", recommendation[0], json.dumps(recommendation[1])),
+        ])
+        final = ModelReply([ToolCall("finish", recommendation[0], json.dumps(recommendation[1]))])
+        model = NS(complete=AsyncMock(side_effect=[batch, final]))
+        result = await ConsultationEngine(model, tools).run("Выбери тестовый продукт")
+        messages = model.complete.await_args.args[0]
+        self.assertEqual([message["tool_call_id"] for message in messages[-3:]],
+                         ["search", "options", "early-finish"])
+        self.assertEqual(json.loads(messages[-1]["content"])["detail"],
+                         "finish_consultation_must_be_called_alone")
+        self.assertEqual(result.response["offers"][0]["offer_id"], "test-offer")
+        tools.search_products.assert_awaited_once()
+        tools.get_product_options.assert_awaited_once()
+
+    async def test_redundant_search_switches_to_finalization_without_running_more_searches(self):
+        tools = tools_for()
+        find = ModelReply([ToolCall("option", OPTIONS[0], json.dumps(OPTIONS[1]))])
+        repeat = ModelReply([ToolCall("repeat", OPTIONS[0], json.dumps(OPTIONS[1]))])
+        recommendation = finish(status="recommendation", offer_ids=["test-offer"])
+        final = ModelReply([ToolCall("finish", recommendation[0], json.dumps(recommendation[1]))])
+        model = NS(complete=AsyncMock(side_effect=[find, repeat, repeat, final]))
+        result = await ConsultationEngine(model, tools).run("Подбери тестовый продукт")
+        model_requests = model.complete.await_args_list
+        for request in model_requests[2:]:
+            self.assertEqual([tool["function"]["name"] for tool in request.args[1]], ["finish_consultation"])
+        self.assertEqual(result.trace[-3]["status"], "invalid_arguments_or_evidence")
+        self.assertEqual(result.response["offers"][0]["offer_id"], "test-offer")
+        tools.get_product_options.assert_awaited_once()
+
     async def test_timeout_stops_model(self):
         import asyncio
 
