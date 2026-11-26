@@ -12,6 +12,10 @@ KIND = re.compile(r"\b((?:нов\w*|полн\w*|базов\w*)\s+лиценз\w*
 COUNT = re.compile(r"(?<![\d-])(\d{1,9})\s*(пользовател\w*|рабоч\w*\s+(?:станци\w*|мест\w*)|узл\w*|компьютер\w*|пк|устройств\w*|штук\w*|шт\.?|лицензий)\b", re.I)
 MINIMUM = re.compile(r"от\s+(\d+)\s*(?:до\s+(\d+)\s*)?шт", re.I)
 NODE_RANGE = re.compile(r"к-во узлов\s*:?\s*от\s+(\d+)\s+до\s+(\d+)", re.I)
+EXPLICIT_OFFER = re.compile(
+    r"\b(?:позици[яиюеи]|номер\s+позиции|карточк[аеуи](?:\s+товара)?|offer_id)\s*[:#№]?\s*(\d{2,12})\b",
+    re.I,
+)
 
 LABELS = {
     "term": "срок лицензии", "mode": "локальная или сетевая лицензия",
@@ -60,6 +64,10 @@ def _kind(value):
 def _single(values):
     values = {value for value in values if value is not None}
     return next(iter(values)) if len(values) == 1 else None
+
+
+def explicit_offer_id(message):
+    return _single(EXPLICIT_OFFER.findall(message))
 
 
 def _count_field(unit):

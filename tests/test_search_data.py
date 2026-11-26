@@ -9,13 +9,18 @@ import unittest
 from xml.etree.ElementTree import ParseError
 
 from test_agent import ScriptedModel, call, finish
-from apps.api.app.catalog.licensing import customer_conditions, license_issues
+from apps.api.app.catalog.licensing import customer_conditions, explicit_offer_id, license_issues
 
 
 DSN = os.getenv("SUPPORT_DATA_TEST_DSN")
 
 
 class LicenseConditionTests(unittest.TestCase):
+    def test_explicit_offer_lookup_ignores_versions_and_multiple_choices(self):
+        self.assertEqual(explicit_offer_id("GStarCAD 2027 LT, позиция 532973."), "532973")
+        self.assertIsNone(explicit_offer_id("GStarCAD 2027 LT на 12 ПК"))
+        self.assertIsNone(explicit_offer_id("Сравни позицию 532973 и позицию 532977"))
+
     def test_update_period_does_not_set_the_license_duration(self):
         self.assertEqual(customer_conditions(["Нужен MDaemon с обновлениями на год."]), {})
 
@@ -146,7 +151,6 @@ class SearchDataTests(unittest.TestCase):
         from apps.api.app.agent import ConsultationEngine, SearchTools
 
         model = ScriptedModel(
-            call("get_product_options", group_id=None, offer_id="451862", limit=1),
             finish(status="recommendation", offer_ids=["451862"]),
             finish(status="answer", offer_ids=["451862"],
                    source_ids=["catalog:2026-11-25 14:12:451862"],
@@ -158,9 +162,25 @@ class SearchDataTests(unittest.TestCase):
         self.assertEqual(result.response["status"], "answer")
         self.assertEqual(result.response["offers"][0]["offer_id"], "451862")
         self.assertNotIn("license_issues", result.response["offers"][0])
+        self.assertEqual(result.trace[0]["trigger"], "explicit_offer_id")
+        self.assertIn('"exact_offer_from_catalog"', model.messages[0][-1]["content"])
         self.assertTrue(any(row["status"] == "invalid_arguments_or_evidence" for row in result.trace))
         self.assertTrue(any("offer_license_conditions_not_confirmed" in (m.get("content") or "")
                             for m in model.messages[-1] if m["role"] == "tool"))
+
+    def test_named_catalog_search_returns_filtered_group_options_to_agent(self):
+        from apps.api.app.agent import ConsultationEngine, SearchTools
+
+        model = ScriptedModel(
+            call("search_products", query="GStarCAD", limit=5),
+            finish(status="recommendation", offer_ids=["532973"], text="Подходит локальная постоянная лицензия."),
+        )
+        engine = ConsultationEngine(model, SearchTools(
+            self.catalog.search_products, self.catalog.get_product_options, self.knowledge.search_knowledge))
+        result = self.run_async(engine.run("Нужна локальная бессрочная лицензия GStarCAD."))
+        self.assertEqual(result.response["status"], "recommendation")
+        self.assertEqual(result.response["offers"][0]["offer_id"], "532973")
+        self.assertTrue(any(row.get("trigger") == "single_search_result" for row in result.trace))
 
     def test_exact_sku_card_can_be_shown_with_unknown_platform(self):
         from apps.api.app.agent import ConsultationEngine, SearchTools
@@ -168,7 +188,7 @@ class SearchDataTests(unittest.TestCase):
         sku = "g2027-lt-лок-пост-11-20"
         model = ScriptedModel(
             call("search_products", query=sku, limit=2),
-            call("get_product_options", group_id=None, offer_id="532973", limit=1),
+            call("get_product_options", group_id="null", offer_id="532973", limit=1),
             call("search_knowledge", query="GStarCAD 2027 LT Linux", group_ids=["39952"], service=None, limit=3),
             finish(status="clarify", text="Для этой позиции нужно подтвердить поддержку Linux.",
                    offer_ids=["532973"]),
