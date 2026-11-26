@@ -150,6 +150,9 @@ class ConsultationEngine:
                     output = {"ok": True, "data": result}
                 except ToolInputError as exc:
                     output = {"ok": False, "error": "invalid_arguments_or_evidence", "detail": str(exc)}
+                    if str(exc) == "put_prices_and_links_in_cards_and_sources":
+                        output["hint"] = ("Повтори finish_consultation без сумм и URL в поле text. "
+                                          "Сохрани нужные offer_ids и source_ids: интерфейс сам покажет цены и ссылки.")
                 except (ValueError, TypeError, KeyError, AttributeError):
                     # Fixed code only; never feed exceptions from a database/provider to the model.
                     output = {"ok": False, "error": "invalid_arguments_or_evidence",
