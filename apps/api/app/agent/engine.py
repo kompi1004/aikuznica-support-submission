@@ -35,6 +35,19 @@ def _reject_constant(value):
     raise ToolInputError("non_json_constant")
 
 
+def _matching_final_calls(calls):
+    if len(calls) == 1:
+        return True
+    if any(call.name != "finish_consultation" for call in calls):
+        return False
+    try:
+        canonical = {json.dumps(json.loads(call.arguments, parse_constant=_reject_constant), sort_keys=True)
+                     for call in calls}
+    except (ValueError, RecursionError):
+        return False
+    return len(canonical) == 1
+
+
 class ConsultationEngine:
     def __init__(self, model: ChatModel, tools: SearchTools, *, max_rounds=8,
                  timeout_seconds=60, tool_timeout_seconds=10, max_tool_chars=60000,
@@ -118,12 +131,13 @@ class ConsultationEngine:
             ]})
             # Some providers return a batch despite parallel_tool_calls=False.
             # Execute validated reads in order and return one result per call ID.
+            identical_finalization = _matching_final_calls(reply.calls)
             only_cached_reads = True
             for call in reply.calls:
                 started = perf_counter()
                 cached = False
                 try:
-                    if len(reply.calls) > 1 and call.name == "finish_consultation":
+                    if call.name == "finish_consultation" and not identical_finalization:
                         raise ToolInputError("finish_consultation_must_be_called_alone")
                     if finalize and call.name != "finish_consultation":
                         raise ToolInputError("finish_with_current_evidence")

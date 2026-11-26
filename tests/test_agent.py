@@ -254,6 +254,17 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.response["offers"][0]["offer_id"], "test-offer")
         tools.get_product_options.assert_awaited_once()
 
+    async def test_identical_finalization_calls_accept_one_verified_reply(self):
+        options = ModelReply([ToolCall("option", OPTIONS[0], json.dumps(OPTIONS[1]))])
+        recommendation = finish(status="recommendation", offer_ids=["test-offer"])
+        arguments = json.dumps(recommendation[1])
+        duplicates = ModelReply([ToolCall("final-1", recommendation[0], arguments),
+                                 ToolCall("final-2", recommendation[0], json.dumps(recommendation[1], sort_keys=True))])
+        model = NS(complete=AsyncMock(side_effect=[options, duplicates]))
+        result = await ConsultationEngine(model, tools_for()).run("Подбери тестовый продукт")
+        self.assertEqual(result.response["offers"][0]["offer_id"], "test-offer")
+        self.assertEqual(sum(row.get("name") == "finish_consultation" for row in result.trace), 1)
+
     async def test_timeout_stops_model(self):
         import asyncio
 
