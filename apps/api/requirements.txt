@@ -1,0 +1,5 @@
+fastapi==0.165.0
+openai==3.60.0
+psycopg[binary,pool]==3.3.9
+uvicorn==0.54.0
+httpx==0.28.1
