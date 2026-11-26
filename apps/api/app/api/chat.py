@@ -2,14 +2,15 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 import logging
 from typing import Annotated, Literal, Protocol
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from ..agent import AgentError, ConsultationEngine, TurnResult
 
@@ -45,6 +46,37 @@ class ChatError(BaseModel):
     request_id: str | None
 
 
+class HistoryMessage(BaseModel):
+    message_id: Identifier
+    role: Literal["user", "assistant"]
+    text: str
+    offers: list[dict] = Field(default_factory=list)
+    sources: list[dict] = Field(default_factory=list)
+    created_at: datetime
+    status: Status | None = None
+    manager_reason: str | None = None
+
+
+class ConversationHistory(BaseModel):
+    conversation_id: Identifier
+    messages: list[HistoryMessage]
+    requirements: dict
+
+
+class ManagerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: Identifier
+    request_id: Identifier
+    reason: Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=2000)]
+    offer_ids: list[Identifier] = Field(max_length=20)
+
+
+class SavedManagerRequest(BaseModel):
+    manager_request_id: Identifier
+    status: Literal["saved"] = "saved"
+
+
 @dataclass(frozen=True)
 class StoredTurn:
     conversation_id: str
@@ -67,6 +99,10 @@ class TurnInProgress(Exception):
     """This turn or another turn in the same conversation is still running."""
 
 
+class UnknownConversationOffer(Exception):
+    """A selected offer is absent from the stored conversation."""
+
+
 class ChatStorage(Protocol):
     async def execute_turn(
         self, *, conversation_id: str | None, request_id: str, message: str, run: RunTurn
@@ -79,6 +115,40 @@ class ChatStorage(Protocol):
         Do not keep a database transaction open while waiting for the model.
         """
         ...
+
+    async def read_conversation(self, conversation_id: str) -> ConversationHistory:
+        """Return the committed dialog snapshot in chronological order or raise ConversationNotFound."""
+        ...
+
+    async def save_manager_request(
+        self, *, request: ManagerRequest, build_snapshot: Callable[[ConversationHistory], dict]
+    ) -> str:
+        """Persist the callback's snapshot and return the ID of the local queue record.
+
+        Check request_id on the manager route before building the snapshot. An identical
+        retry returns the saved ID even if the conversation has changed. A changed input
+        raises RequestConflict. Read the committed history and insert the queue record
+        atomically. ConversationNotFound and snapshot validation failures save nothing.
+        """
+        ...
+
+
+def manager_snapshot(history: ConversationHistory, request: ManagerRequest) -> dict:
+    offers = {
+        offer["offer_id"]: offer
+        for message in history.messages
+        if message.role == "assistant"
+        for offer in message.offers
+        if isinstance(offer.get("offer_id"), str)
+    }
+    ids = list(dict.fromkeys(request.offer_ids))
+    if any(offer_id not in offers for offer_id in ids):
+        raise UnknownConversationOffer
+    return {
+        **history.model_dump(mode="json"),
+        "reason": request.reason,
+        "offers": [offers[offer_id] for offer_id in ids],
+    }
 
 
 def error_response(status_code: int, code: str, message: str, request_id: str | None) -> JSONResponse:
@@ -144,5 +214,44 @@ def create_chat_router(*, engine: ConsultationEngine, storage: ChatStorage) -> A
         except Exception as exc:
             logger.error("Chat server error type=%s request_id=%r", type(exc).__name__, payload.request_id)
             return error_response(500, "internal_error", "Не удалось обработать сообщение.", payload.request_id)
+
+    @router.get("/conversations/{conversation_id}", response_model=ConversationHistory,
+                responses={code: {"model": ChatError} for code in (404, 422, 500)})
+    async def read_conversation(conversation_id: Identifier, response: Response):
+        try:
+            history = ConversationHistory.model_validate(await storage.read_conversation(conversation_id))
+            if history.conversation_id != conversation_id:
+                raise ValueError("mismatched_conversation")
+            response.headers["Cache-Control"] = "no-store"
+            return history
+        except ConversationNotFound:
+            return error_response(404, "conversation_not_found", "Диалог не найден.", None)
+        except Exception as exc:
+            logger.error("Conversation read error type=%s", type(exc).__name__)
+            return error_response(500, "internal_error", "Не удалось загрузить историю диалога.", None)
+
+    @router.post("/manager-requests", response_model=SavedManagerRequest,
+                 responses={code: {"model": ChatError} for code in (404, 409, 422, 500)})
+    async def save_manager_request(payload: ManagerRequest):
+        try:
+            def build_snapshot(history: ConversationHistory) -> dict:
+                history = ConversationHistory.model_validate(history)
+                if history.conversation_id != payload.conversation_id:
+                    raise ValueError("mismatched_conversation")
+                return manager_snapshot(history, payload)
+
+            saved_id = await storage.save_manager_request(request=payload, build_snapshot=build_snapshot)
+            return SavedManagerRequest(manager_request_id=saved_id)
+        except ConversationNotFound:
+            return error_response(404, "conversation_not_found", "Диалог не найден.", payload.request_id)
+        except RequestConflict:
+            return error_response(409, "request_conflict", "Этот номер запроса уже использован.", payload.request_id)
+        except UnknownConversationOffer:
+            return error_response(422, "unknown_offer", "Выбранный вариант отсутствует в диалоге.", payload.request_id)
+        except TurnInProgress:
+            return error_response(409, "turn_in_progress", "Запрос сохраняется. Повторите запрос позже.", payload.request_id)
+        except Exception as exc:
+            logger.error("Manager request error type=%s request_id=%r", type(exc).__name__, payload.request_id)
+            return error_response(500, "internal_error", "Не удалось сохранить запрос.", payload.request_id)
 
     return router

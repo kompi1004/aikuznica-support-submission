@@ -1,6 +1,7 @@
 """ASGI tests run the real router and engine with scripted search/model and storage."""
 
 from copy import deepcopy
+from datetime import datetime, timezone
 import importlib.util
 import unittest
 from unittest.mock import AsyncMock
@@ -17,12 +18,15 @@ class ChatAPITests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from fastapi import FastAPI
         from httpx import ASGITransport, AsyncClient
-        from apps.api.app.api.chat import create_chat_router, StoredTurn, ConversationNotFound, RequestConflict
+        from apps.api.app.api.chat import (
+            ConversationHistory, ConversationNotFound, RequestConflict, StoredTurn, create_chat_router,
+        )
 
         class TestStorage:
             def __init__(self):
                 self.conversations = {}
                 self.responses = {}
+                self.manager_requests = {}
 
             async def execute_turn(self, *, conversation_id, request_id, message, run):
                 original_input = (conversation_id, message)
@@ -40,13 +44,32 @@ class ChatAPITests(unittest.IsolatedAsyncioTestCase):
                     history, requirements = self.conversations[conversation_id]
                 result = await run(deepcopy(history), deepcopy(requirements))
                 saved = StoredTurn(conversation_id, f"test-message-{len(self.responses) + 1}", result.response)
+                created_at = datetime.now(timezone.utc)
                 history = history + [
-                    {"role": "user", "text": message},
-                    {"role": "assistant", **result.response},
+                    {"role": "user", "text": message, "message_id": "user-" + request_id, "created_at": created_at},
+                    {"role": "assistant", **result.response, "message_id": saved.message_id, "created_at": created_at},
                 ]
                 self.conversations[conversation_id] = (history, result.response["requirements"])
                 self.responses[request_id] = (original_input, saved)
                 return saved
+
+            async def read_conversation(self, conversation_id):
+                if conversation_id not in self.conversations:
+                    raise ConversationNotFound
+                messages, requirements = self.conversations[conversation_id]
+                return ConversationHistory(conversation_id=conversation_id, messages=messages, requirements=requirements)
+
+            async def save_manager_request(self, *, request, build_snapshot):
+                original = request.model_dump()
+                if request.request_id in self.manager_requests:
+                    earlier, saved_id, _ = self.manager_requests[request.request_id]
+                    if earlier != original:
+                        raise RequestConflict
+                    return saved_id
+                snapshot = build_snapshot(await self.read_conversation(request.conversation_id))
+                saved_id = f"queue-{len(self.manager_requests) + 1}"
+                self.manager_requests[request.request_id] = (original, saved_id, snapshot)
+                return saved_id
 
         self.storage = TestStorage()
         self.model = ScriptedModel(
@@ -132,3 +155,54 @@ class ChatAPITests(unittest.IsolatedAsyncioTestCase):
         self.engine.run = original_run
         retried = await self.post("Нужен MDaemon")
         self.assertEqual(retried.status_code, 200)
+
+    async def test_history_reconstructs_both_turns_with_cards_and_requirements(self):
+        first = (await self.post("Нужен MDaemon")).json()
+        conversation_id = first["conversation_id"]
+        second = (await self.post("10 пользователей", request_id="r2", conversation_id=conversation_id)).json()
+        response = await self.client.get(f"/api/v1/conversations/{conversation_id}")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        history = response.json()
+        self.assertEqual(history["requirements"]["users"]["value"], "10")
+        self.assertEqual([message["role"] for message in history["messages"]],
+                         ["user", "assistant", "user", "assistant"])
+        message = history["messages"][-1]
+        self.assertEqual(message["message_id"], second["message_id"])
+        self.assertEqual(message["offers"][0]["offer_id"], "19575")
+        self.assertEqual(message["status"], "recommendation")
+        self.assertTrue(message["created_at"])
+        missing = await self.client.get("/api/v1/conversations/unknown")
+        self.assertEqual(missing.status_code, 404)
+
+    async def test_manager_saves_snapshot_and_replays_the_same_id(self):
+        first = (await self.post("Нужен MDaemon")).json()
+        conversation_id = first["conversation_id"]
+        await self.post("10 пользователей", request_id="r2", conversation_id=conversation_id)
+        body = {"conversation_id": conversation_id, "request_id": "queue-request",
+                "reason": "Уточнить условия покупки", "offer_ids": ["19575"]}
+        first_saved = await self.client.post("/api/v1/manager-requests", json=body)
+        self.assertEqual(first_saved.status_code, 200, first_saved.text)
+        self.assertEqual(first_saved.json(), {"manager_request_id": "queue-1", "status": "saved"})
+        snapshot = self.storage.manager_requests["queue-request"][2]
+        self.assertEqual(snapshot["offers"][0]["price"], "61698")
+        self.assertEqual(snapshot["requirements"]["users"]["value"], "10")
+        self.assertEqual(len(snapshot["messages"]), 4)
+        self.storage.conversations[conversation_id] = ([], {})
+        replay = await self.client.post("/api/v1/manager-requests", json=body)
+        self.assertEqual(replay.json(), first_saved.json())
+        conflict = await self.client.post("/api/v1/manager-requests", json={**body, "reason": "Другая причина"})
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(len(self.storage.manager_requests), 1)
+
+    async def test_manager_rejects_injected_offer_and_accepts_empty_selection(self):
+        first = (await self.post("Нужен MDaemon")).json()
+        body = {"conversation_id": first["conversation_id"], "request_id": "queue-request",
+                "reason": "Нужен специалист", "offer_ids": ["unverified-offer"]}
+        invalid = await self.client.post("/api/v1/manager-requests", json=body)
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(invalid.json()["code"], "unknown_offer")
+        self.assertEqual(self.storage.manager_requests, {})
+        empty = await self.client.post("/api/v1/manager-requests", json={**body, "offer_ids": []})
+        self.assertEqual(empty.status_code, 200)
+        self.assertEqual(self.storage.manager_requests["queue-request"][2]["offers"], [])
