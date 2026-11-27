@@ -29,7 +29,7 @@ export function createOperatorApi({ baseUrl = "", fetchImpl = globalThis.fetch, 
   let token = "";
   let generation = 0;
   const controllers = new Set();
-  async function call(path) {
+  async function call(path, { history = false } = {}) {
     if (!token) throw new ApiError("credentials_required", "Введите ключ доступа оператора.");
     const controller = new AbortController();
     const startedAt = generation;
@@ -45,7 +45,7 @@ export function createOperatorApi({ baseUrl = "", fetchImpl = globalThis.fetch, 
         token = "";
         throw new ApiError("unauthorized", "Доступ не подтверждён. Введите действующий ключ оператора.", { status: response.status });
       }
-      if (response.status === 404) throw new ApiError("manager_request_not_found", "Заявка с таким номером не найдена.", { status: 404 });
+      if (response.status === 404) throw new ApiError(history ? "conversation_not_found" : "manager_request_not_found", history ? "Диалог не найден." : "Заявка с таким номером не найдена.", { status: 404 });
       if (!response.ok) throw new ApiError("operator_unavailable", "Очередь сейчас недоступна. Попробуйте обновить её позже.", { retryable: true, status: response.status });
       try {
         const value = await response.json();
@@ -76,6 +76,16 @@ export function createOperatorApi({ baseUrl = "", fetchImpl = globalThis.fetch, 
     async detail(requestId) {
       if (!id(requestId)) throw new ApiError("invalid_request_id", "Введите номер заявки.");
       return validateRequestDetail(await call("/api/v1/internal/manager-requests/" + encodeURIComponent(requestId)), requestId);
+    },
+    async conversation(conversationId) {
+      if (!id(conversationId)) throw new ApiError("invalid_conversation_id", "Не удалось определить диалог.");
+      const value = await call("/api/v1/internal/conversations/" + encodeURIComponent(conversationId), { history: true });
+      if (!object(value) || value.conversation_id !== conversationId || !Array.isArray(value.messages) ||
+          !object(value.requirements) || value.messages.some(message => !object(message) ||
+            !["user", "assistant"].includes(message.role) || typeof message.text !== "string")) {
+        throw new ApiError("invalid_operator_response", "Историю диалога не удалось прочитать.");
+      }
+      return value;
     },
   };
 }

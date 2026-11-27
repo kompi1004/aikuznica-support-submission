@@ -5,28 +5,72 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="referrer" content="no-referrer">
     <meta name="robots" content="noindex,nofollow">
-    <title>Очередь заявок — команда поддержки</title>
+    <title>Чаты поддержки — Софтлайн Решения</title>
+    <link rel="preload" href="./assets/fonts/Montserrat-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="stylesheet" href="./styles.css">
-    <link rel="stylesheet" href="./operator.css">
+    <link rel="stylesheet" href="./operator.css?v=4">
     <script src="./config.js" defer></script>
-    <script type="module" src="./operator.js"></script>
+    <script type="module" src="./operator.js?v=4"></script>
   </head>
   <body class="operator-page">
-    <header class="operator-header"><div><p class="eyebrow">Команда поддержки</p><h1>Очередь заявок</h1></div><nav aria-label="Навигация"><a href="./">Открыть чат</a><button id="sign-out" class="secondary-button" type="button" hidden>Выйти</button></nav></header>
+    <header class="operator-header">
+      <a class="brand operator-brand" id="customer-chat-link" href="./" aria-label="Софтлайн Решения, главная"><img class="brand-logo" src="./assets/brand/softline-solutions-sofl-white.png" width="2000" height="442" alt="Софтлайн Решения · SOFL"></a>
+      <div class="operator-heading"><h1>Чаты поддержки</h1></div>
+      <nav aria-label="Навигация">
+        <a class="customer-chat-link" href="./">Чат покупателя</a>
+        <button id="refresh-queue" class="secondary-button refresh-button" type="button" aria-label="Обновить чаты" hidden><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M19 8a8 8 0 1 0 1 7M19 4v5h-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button id="sign-out" class="secondary-button" type="button" hidden>Выйти</button>
+      </nav>
+    </header>
+    <div class="demo-banner operator-demo-banner" id="operator-demo-banner" hidden><strong>Демонстрация · тестовые диалоги</strong><span>Ответы оператора добавляются только в локальный предпросмотр.</span></div>
     <main class="operator-main">
       <section class="operator-login" id="login-panel" aria-labelledby="login-title">
-        <span class="welcome-icon" aria-hidden="true">s</span>
         <h2 id="login-title">Вход для оператора</h2>
         <p>Введите ключ доступа, выданный командой. После выхода или перезагрузки страницы его нужно ввести снова.</p>
-        <form id="login-form"><label for="operator-key">Ключ доступа</label><input id="operator-key" type="password" autocomplete="off" maxlength="4096" required><button id="sign-in" class="manager-button" type="submit">Открыть очередь</button></form>
+        <form id="login-form"><label for="operator-key">Ключ доступа</label><input id="operator-key" type="password" autocomplete="off" maxlength="4096" required><button id="sign-in" class="manager-button" type="submit">Открыть чаты</button></form>
+        <a class="preview-link" href="./operator.html?demo=1">Посмотреть демонстрацию интерфейса</a>
       </section>
       <div class="operator-error" id="operator-error" role="alert" hidden></div>
-      <p id="operator-loading" role="status" hidden>Загружаем очередь…</p>
-      <section id="queue-panel" hidden aria-label="Работа с заявками">
-        <div class="queue-toolbar"><div><h2>Сохранённые заявки</h2><p id="queue-count"></p></div><button id="refresh-queue" class="secondary-button" type="button">Обновить</button></div>
-        <form id="find-form" class="find-request"><label for="request-number">Номер заявки</label><div><input id="request-number" type="text" maxlength="128" required placeholder="Найти заявку по номеру"><button id="find-request" class="secondary-button" type="submit">Найти</button></div></form>
-        <div class="queue-layout"><section class="queue-list" aria-label="Последние заявки"><p id="queue-empty" hidden>Сохранённых заявок пока нет.</p><ul id="request-list"></ul></section><section id="request-detail" class="request-detail" aria-live="polite"><p class="detail-placeholder">Выберите заявку, чтобы увидеть причину обращения и контекст на момент её отправки.</p></section></div>
+      <p class="operator-loading" id="operator-loading" role="status" hidden>Загружаем чаты…</p>
+      <section id="queue-panel" class="operator-workspace" data-mobile-view="list" hidden aria-label="Работа с чатами">
+        <aside class="operator-sidebar" aria-label="Чаты с поддержкой">
+          <form id="find-form" class="find-request">
+            <label class="sr-only" for="request-number">Найти чат или номер заявки</label>
+            <div><input id="request-number" type="search" maxlength="128" placeholder="Чат или номер заявки"><button id="find-request" class="secondary-button" type="submit">Найти</button></div>
+          </form>
+          <div class="chat-groups">
+            <section class="queue-group" aria-labelledby="operator-queue-title">
+              <header class="group-heading"><h2 id="operator-queue-title">Нужен оператор</h2><span class="group-count" id="queue-count">0</span></header>
+              <div class="group-scroll"><p class="queue-empty" id="queue-empty" hidden>Обращений к оператору пока нет.</p><ul id="request-list" class="chat-list"></ul></div>
+            </section>
+            <section class="queue-group bot-group" aria-labelledby="bot-queue-title">
+              <header class="group-heading"><h2 id="bot-queue-title">Общается ИИ</h2><span class="group-count" id="bot-count">0</span></header>
+              <div class="group-scroll"><p class="queue-empty" id="bot-empty" hidden>Активных чатов бота пока нет.</p><p class="queue-empty" id="bot-unavailable" hidden>Список чатов бота пока не подключён.</p><ul id="bot-list" class="chat-list"></ul></div>
+            </section>
+          </div>
+        </aside>
+        <section id="chat-panel" class="operator-chat" aria-labelledby="conversation-title">
+          <header class="conversation-heading">
+            <button id="show-chat-list" class="secondary-button mobile-back" type="button" aria-label="Все чаты">Чаты</button>
+            <div class="conversation-heading-text"><h2 id="conversation-title" tabindex="-1">Диалог с покупателем</h2><p id="conversation-subtitle">Выберите чат слева</p></div>
+            <button id="summary-toggle" class="secondary-button summary-toggle" type="button" disabled>Саммари</button>
+          </header>
+          <div class="conversation-log" id="conversation-log" role="log" aria-label="Диалог с покупателем" aria-live="polite" aria-relevant="additions"><p class="detail-placeholder">Здесь будет весь диалог покупателя с ИИ-помощником и оператором.</p></div>
+          <form id="operator-reply-form" class="operator-reply">
+            <label class="sr-only" for="operator-message">Ответ покупателю</label>
+            <textarea id="operator-message" name="message" rows="2" maxlength="4000" placeholder="Ответить покупателю…" disabled></textarea>
+            <div class="reply-actions"><p id="reply-note" class="reply-note">Выберите обращение к оператору.</p><button id="send-reply" class="manager-button" type="submit" disabled>Отправить</button></div>
+            <p id="reply-result" class="reply-result" role="status" hidden></p>
+          </form>
+        </section>
+        <div id="summary-column" class="summary-column"></div>
       </section>
     </main>
+    <dialog id="summary-dialog" class="summary-dialog" aria-labelledby="summary-title">
+      <aside id="summary-panel" class="summary-panel" aria-labelledby="summary-title">
+        <header class="summary-heading"><div><h2 id="summary-title">Саммари</h2><p id="summary-timing">На момент обращения</p></div><button id="summary-close" class="text-button summary-close" type="button">Закрыть</button></header>
+        <div id="request-detail" class="request-detail"><p class="detail-placeholder">Здесь появится то, что уже выяснил ИИ-помощник.</p></div>
+      </aside>
+    </dialog>
   </body>
 </html>
