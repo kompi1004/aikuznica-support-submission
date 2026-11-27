@@ -325,6 +325,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(create.call_args.kwargs["parallel_tool_calls"])
         self.assertEqual(create.call_args.kwargs["tool_choice"], "required")
         self.assertEqual(create.call_args.kwargs["model"], "configured-test-model")
+        self.assertNotIn("extra_body", create.call_args.kwargs)
 
 
 if __name__ == "__main__":
