@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: aikuznica-support-demo
+    runtime: docker
+    plan: free
+    region: frankfurt
+    branch: team/demo-render
+    dockerfilePath: ./Dockerfile.northflank
+    dockerContext: .
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: SUPPORT_DATA_DSN
+        fromDatabase:
+          name: aikuznica-demo-db
+          property: connectionString
+      - key: SUPPORT_SEARCH_POOL_SIZE
+        value: "2"
+      - key: SUPPORT_DEMO_PASSWORD
+        generateValue: true
+      - key: SUPPORT_INTERNAL_API_TOKEN
+        generateValue: true
+      - key: SUPPORT_LLM_MODEL
+        value: "@cf/google/gemma-4-26b-a4b-it"
+      - key: SUPPORT_LLM_API_KEY
+        sync: false
+      - key: SUPPORT_LLM_BASE_URL
+        sync: false
+
+databases:
+  - name: aikuznica-demo-db
+    plan: free
+    region: frankfurt
+    postgresMajorVersion: "17"
+    ipAllowList: []
