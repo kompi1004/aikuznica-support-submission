@@ -1,0 +1,13 @@
+**
+!apps/
+!apps/api/
+!apps/api/**
+!apps/web/
+!apps/web/**
+apps/web/dist/
+**/node_modules/
+**/__pycache__/
+**/.env*
+!deploy/
+!deploy/northflank/
+!deploy/northflank/app.py
