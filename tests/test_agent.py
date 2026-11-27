@@ -231,6 +231,25 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         await engine.run("Второй запрос")
         self.assertEqual(tools.get_product_options.await_count, 2)
 
+    async def test_timed_out_search_is_not_run_twice(self):
+        tools = tools_for()
+        tools.search_products.side_effect = TimeoutError()
+        search = call("search_products", query="PDF editor", limit=10)
+        model = ScriptedModel(search, search, finish(status="manager_required", manager_reason="Проверить лицензии."))
+        result = await ConsultationEngine(model, tools).run("Нужен редактор PDF")
+        tools.search_products.assert_awaited_once()
+        self.assertEqual(result.response["status"], "manager_required")
+        self.assertTrue(any(row.get("cached") and row["status"] == "tool_unavailable" for row in result.trace))
+
+    async def test_progress_reply_is_rejected_then_finishes_with_handoff(self):
+        pending = finish(status="clarify", text="Я проверю доступные варианты.")
+        model = ScriptedModel(pending, pending)
+        result = await ConsultationEngine(model, tools_for(), max_rounds=2).run("линукс")
+        self.assertEqual(result.trace[1]["error_detail"], "search_progress_is_not_a_result")
+        self.assertEqual(result.response["status"], "manager_required")
+        self.assertIn("передать оператору", result.response["text"])
+        self.assertNotIn("Я проверю", result.response["text"])
+
     async def test_historical_card_identity_is_preserved_but_must_be_refetched(self):
         model = ScriptedModel(finish(offer_ids=["old-offer"]), finish())
         result = await ConsultationEngine(model, tools_for()).run("Беру второй", history=[{

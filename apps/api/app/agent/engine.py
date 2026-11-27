@@ -15,6 +15,9 @@ from .schemas import SCHEMAS, ToolInputError, tool_definitions, validate
 from .tools import SearchTools
 
 
+PENDING_SEARCH = re.compile(r"\b(?:ищу|проверяю|изучаю|проверю|поищу|подберу)\b", re.IGNORECASE)
+
+
 @dataclass
 class TurnResult:
     response: dict
@@ -212,6 +215,7 @@ class ConsultationEngine:
         license_conditions = customer_conditions(users)
         evidence = Evidence(license_conditions=license_conditions, required_capabilities=requested_protection(users))
         cache = {}
+        failed_reads = {}
         await self._prefetch_offer(messages, users[-1], evidence, trace)
         await self._prefetch_guidance(messages, users, evidence, trace)
         definitions = tool_definitions()
@@ -252,6 +256,7 @@ class ConsultationEngine:
             for call in reply.calls:
                 started = perf_counter()
                 cached = False
+                key = None
                 try:
                     if call.name == "finish_consultation" and not identical_finalization:
                         raise ToolInputError("finish_consultation_must_be_called_alone")
@@ -262,6 +267,13 @@ class ConsultationEngine:
                     args = json.loads(call.arguments, parse_constant=_reject_constant)
                     validate(args, SCHEMAS[call.name])
                     if call.name == "finish_consultation":
+                        if args["status"] == "clarify" and PENDING_SEARCH.search(args["text"]):
+                            if not finalize:
+                                raise ToolInputError("search_progress_is_not_a_result")
+                            args = {**args, "status": "manager_required", "offer_ids": [], "source_ids": [],
+                                    "text": "По имеющимся данным не удалось подтвердить подходящий вариант. "
+                                            "Можно передать оператору требования из этого диалога.",
+                                    "manager_reason": "Проверить подходящие лицензии по требованиям клиента."}
                         response = evidence.finish(args, requirements, users)
                         trace.append({"kind": "tool", "name": call.name, "status": "ok",
                                       "result_ids": self._result_ids(response)})
@@ -270,12 +282,16 @@ class ConsultationEngine:
                     if key in cache:
                         result = cache[key]
                         cached = True
+                        output = {"ok": True, "data": result}
+                    elif key in failed_reads:
+                        output = failed_reads[key]
+                        cached = True
                     else:
                         result = await self._read_evidence(call.name, args, license_conditions, evidence)
                         if call.name == "search_products":
                             await self._attach_product_options(result, evidence, trace)
                         cache[key] = result
-                    output = {"ok": True, "data": result}
+                        output = {"ok": True, "data": result}
                 except ToolInputError as exc:
                     output = {"ok": False, "error": "invalid_arguments_or_evidence", "detail": str(exc)}
                     if str(exc) == "put_prices_and_links_in_cards_and_sources":
@@ -289,13 +305,19 @@ class ConsultationEngine:
                                           "Если их нет, уточни недостающее или покажи вариант с ограничением в clarify.")
                     if str(exc) == "cite_procedural_guidance":
                         output["hint"] = "Дай полезную инструкцию и укажи source_id из procedural_guidance."
+                    if str(exc) == "search_progress_is_not_a_result":
+                        output["hint"] = ("Проверь варианты в текущей реплике. В фоне поиск не выполняется. "
+                                          "Дай результат, задай конкретное уточнение или предложи оператора.")
                 except (ValueError, TypeError, KeyError, AttributeError):
                     # Fixed code only; never feed exceptions from a database/provider to the model.
                     output = {"ok": False, "error": "invalid_arguments_or_evidence",
                               "hint": "Проверь формат, ID и источники; сузь запрос. Для требований нужна точная цитата клиента."}
                 except Exception:
                     output = {"ok": False, "error": "tool_unavailable",
-                              "hint": "Не придумывай результат. Повтори другой запрос или честно обозначь нехватку данных."}
+                              "hint": "Этот запрос уже не сработал. Попробуй короткое название категории "
+                                      "или продукта, либо обозначь нехватку данных и предложи оператора."}
+                    if key is not None:
+                        failed_reads[key] = output
                 entry = {"kind": "tool", "name": call.name, "arguments": call.arguments,
                          "status": "ok" if output["ok"] else output["error"], "cached": cached,
                          "latency_ms": round((perf_counter() - started) * 1000)}
