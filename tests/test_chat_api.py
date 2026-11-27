@@ -84,8 +84,10 @@ class ChatAPITests(unittest.IsolatedAsyncioTestCase):
         self.options = AsyncMock(return_value={"catalog_snapshot": "fixture-catalog", "offers": [
             {"offer_id": "19574", "group_id": "16940", "name": "MDaemon, 5 пользователей",
              "price": "47808", "currency": "RUR", "availability": True},
-            {"offer_id": "19575", "group_id": "16940", "name": "MDaemon, 10 пользователей",
+            {"offer_id": "19575", "group_id": "16940", "name": "MDaemon с обновлениями на 1 год, 10 пользователей",
              "price": "61698", "currency": "RUR", "availability": True},
+            {"offer_id": "477650", "group_id": "16940", "name": "MDaemon (лицензия на 2 года), 10 пользователей",
+             "price": "50000", "currency": "RUR", "availability": True},
         ]})
         self.products = AsyncMock(return_value={"catalog_snapshot": "fixture-catalog", "products": [
             {"group_id": "16940", "name": "MDaemon Messaging Server"},
@@ -117,6 +119,8 @@ class ChatAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.model.messages, [])
 
     async def test_second_http_turn_uses_history_and_returns_catalog_card(self):
+        self.model.script.insert(-1, finish(text="Подойдёт лицензия на два года.",
+                                          status="recommendation", offer_ids=["477650"]))
         first = await self.post("Нужен MDaemon с обновлениями на год")
         self.assertEqual(first.status_code, 200, first.text)
         conversation_id = first.json()["conversation_id"]
@@ -134,7 +138,7 @@ class ChatAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.storage.conversations[conversation_id][0]), 4)
         self.assertNotIn("trace", reply)
         self.products.assert_awaited_once()
-        self.options.assert_awaited_once()
+        self.assertEqual(self.options.await_count, 2)
 
     async def test_repeated_first_request_replays_reply_and_conflicting_input_is_rejected(self):
         first = await self.post("Нужен MDaemon")

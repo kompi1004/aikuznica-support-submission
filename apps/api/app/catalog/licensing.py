@@ -3,7 +3,10 @@
 import re
 
 
-TERM = re.compile(r"\b(бессроч\w*|постоянн\w*|годов\w*|\d{1,2}\s*(?:мес\w*|год\w*|лет)|на\s+(?:два\s+года|год))\b", re.I)
+TERM = re.compile(r"\b(бессроч\w*|постоянн\w*|годов\w*|\d{1,2}\s*(?:мес\w*|год\w*|лет)|на\s+(?:два\s+года|(?:один\s+)?год))\b", re.I)
+UPDATE_BEFORE = re.compile(r"\bобновлени\w*\s+(?:на\s+)?$")
+UPDATE_AFTER = re.compile(r"\s+обновлени\w*\b")
+SUPPORT_BEFORE = re.compile(r"\bподдержк\w*\s+(?:на\s+)?$")
 MODE = re.compile(r"\b(локальн\w*|сетев\w*)\s+(?:(?:бессроч\w*|постоянн\w*|годов\w*)\s+)?"
                   r"(?:лиценз\w*|вариант\w*)|лиценз\w*[ ,]+(локальн\w*|сетев\w*)", re.I)
 PLATFORM = re.compile(r"\b(windows(?:\s+(?:server\s+)?\d{1,4}(?:\.\d+)?)?|linux|macos|mac\s+os)\b", re.I)
@@ -18,7 +21,7 @@ EXPLICIT_OFFER = re.compile(
 )
 
 LABELS = {
-    "term": "срок лицензии", "mode": "локальная или сетевая лицензия",
+    "term": "срок лицензии", "updates": "срок обновлений", "mode": "локальная или сетевая лицензия",
     "kind": "тип лицензии", "platform": "платформа", "users": "количество пользователей",
     "devices": "количество компьютеров или узлов", "order": "размер заказа",
 }
@@ -35,10 +38,10 @@ def _affirmative(text, match):
 
 
 def _term(value):
-    value = _text(value)
+    value = " ".join(_text(value).split())
     if value.startswith(("бессроч", "постоянн")):
         return "perpetual"
-    if value.startswith("годов") or value == "на год":
+    if value.startswith("годов") or value in {"на год", "на один год"}:
         return 12
     if value == "на два года":
         return 24
@@ -66,6 +69,19 @@ def _single(values):
     return next(iter(values)) if len(values) == 1 else None
 
 
+def _durations(text, *, affirmative=False):
+    values = {"term": set(), "updates": set()}
+    for match in TERM.finditer(text):
+        before = UPDATE_BEFORE.search(text, max(0, match.start() - 55), match.start())
+        if affirmative and not _affirmative(text, before or match):
+            continue
+        if before or UPDATE_AFTER.match(text, match.end()):
+            values["updates"].add(_term(match[1]))
+        elif not SUPPORT_BEFORE.search(text, max(0, match.start() - 55), match.start()):
+            values["term"].add(_term(match[1]))
+    return {key: _single(terms) for key, terms in values.items()}
+
+
 def explicit_offer_id(message):
     return _single(EXPLICIT_OFFER.findall(message))
 
@@ -84,9 +100,7 @@ def customer_conditions(messages):
     for message in messages:
         text = _text(message)
         found = {
-            "term": _single(_term(m[1]) for m in TERM.finditer(text) if _affirmative(text, m)
-                            and not re.search(r"\b(?:обновлени\w*|поддержк\w*)\s+(?:на\s+)?$",
-                                              text[max(0, m.start()-55):m.start()])),
+            **_durations(text, affirmative=True),
             "mode": _single(_mode(m[1] or m[2]) for m in MODE.finditer(text) if _affirmative(text, m)),
             "kind": _single(_kind(m[1]) for m in KIND.finditer(text) if _affirmative(text, m)),
             "platform": _single(m[1].replace("mac os", "macos")
@@ -108,7 +122,7 @@ def _summary(offer):
 
 
 def _term_in(value):
-    return _single(_term(m[1]) for m in TERM.finditer(_text(value)))
+    return _durations(_text(value))["term"]
 
 
 def _range(match):
@@ -136,9 +150,10 @@ def license_issues(offer, required):
     params = offer.get("params") or {}
     summary = _summary(offer)
     name = _text(offer.get("name"))
+    name_durations = _durations(re.sub(r"\b\d{4}\b", "", name))
     term = _single((_term_in(params.get("Срок действия")), _term_in(summary.get("срок действия"))))
     if not (params.get("Срок действия") or summary.get("срок действия")):
-        term = _term_in(re.sub(r"\b\d{4}\b", "", name))
+        term = name_durations["term"]
     described = _platforms(summary.get("платформа"))
     parameter = _platforms(params.get("Совместимая архитектура/платформа"))
     platforms = described & parameter if described and parameter else described or parameter
@@ -148,7 +163,8 @@ def license_issues(offer, required):
         kind = _single(_kind(m[1]) for m in KIND.finditer(name))
 
     known = {
-        "term": term, "mode": mode, "kind": kind, "platform": platforms or None,
+        "term": term, "updates": name_durations["updates"],
+        "mode": mode, "kind": kind, "platform": platforms or None,
         "users": (_capacity(params.get("К-во пользователей до")) or _capacity(summary.get("к-во пользователей"))
                   or _name_capacity(name, "users")),
         "devices": (_range(NODE_RANGE.search(_text(offer.get("description")))) or _name_capacity(name, "devices")),

@@ -58,3 +58,21 @@ class AgentEvalTests(unittest.TestCase):
         result = run_case(self.case, lambda _: reply())
         self.assertIn("missing_expected_source_ids", result["formal_errors"])
         self.assertEqual(result["expectation_check"], "failed")
+
+    def test_per_turn_checks_reject_wrong_offer_and_require_any_evidence(self):
+        self.case["turn_checks"] = {
+            "1": {"statuses": ["clarify"]},
+            "2": {"statuses": ["recommendation"], "any_offer_ids": ["19575", "backup"],
+                  "forbidden_offer_ids": ["477650"], "any_source_ids": ["yearly-updates", "alternate-source"]},
+        }
+        def run_with_ending(offer, source):
+            answers = iter([reply(status="clarify"), dict(reply(status="recommendation"),
+                           offers=[{"offer_id": offer}], sources=[{"source_id": source}])])
+            return run_case(self.case, lambda _: next(answers))
+
+        wrong = run_with_ending("477650", "unrelated")
+        self.assertEqual(set(wrong["formal_errors"]), {"turn_2:forbidden_offer_ids_present",
+                         "turn_2:no_acceptable_offer_ids", "turn_2:no_acceptable_source_ids"})
+        self.assertEqual(wrong["expectation_check"], "failed")
+        self.assertIn("request_id", wrong["turns"][1])
+        self.assertEqual(run_with_ending("backup", "alternate-source")["expectation_check"], "passed")

@@ -22,7 +22,28 @@ class LicenseConditionTests(unittest.TestCase):
         self.assertIsNone(explicit_offer_id("Сравни позицию 532973 и позицию 532977"))
 
     def test_update_period_does_not_set_the_license_duration(self):
-        self.assertEqual(customer_conditions(["Нужен MDaemon с обновлениями на год."]), {})
+        self.assertEqual(customer_conditions([
+            "Нужен MDaemon с обновлениями на год.", "На 10 пользователей.",
+        ]), {"updates": 12, "users": 10})
+
+    def test_license_duration_and_updates_are_independent(self):
+        self.assertEqual(customer_conditions([
+            "Лицензия на два года, обновления на один год.",
+            "Теперь обновления на 6 месяцев.",
+        ]), {"term": 24, "updates": 6})
+        self.assertEqual(customer_conditions(["Без обновлений на год, нужна поддержка на год."]), {})
+
+    def test_catalog_offer_requires_separate_evidence_for_updates(self):
+        conditions = {"updates": 12, "users": 10}
+        annual = {"name": "MDaemon (лицензия с подпиской на обновления на 1 год), 10 пользователей",
+                  "params": {"Срок действия": "12 мес."}}
+        duration_only = {"name": "MDaemon (лицензия на 2 года), 10 пользователей",
+                         "params": {"Срок действия": "24 мес."}}
+        self.assertEqual(license_issues(annual, conditions), [])
+        self.assertEqual(license_issues(duration_only, conditions),
+                         [{"field": "срок обновлений", "status": "unknown"}])
+        self.assertEqual(license_issues(annual, conditions | {"updates": 24}),
+                         [{"field": "срок обновлений", "status": "mismatch"}])
 
     def test_follow_up_replaces_explicit_license_duration(self):
         self.assertEqual(customer_conditions([
@@ -98,6 +119,17 @@ class SearchDataTests(unittest.TestCase):
 
         self.run_async(check())
 
+    def test_catalog_checks_mdaemon_update_period_before_ranking_offers(self):
+        async def check():
+            conditions = customer_conditions(["MDaemon с обновлениями на год", "На 10 пользователей"])
+            options = await self.catalog.get_product_options(
+                group_id="16940", filters={"license_conditions": conditions})
+            self.assertIn("19575", {item["offer_id"] for item in options["offers"]})
+            selected = (await self.catalog.get_product_options(offer_id="477650"))["offers"][0]
+            self.assertTrue(license_issues(selected, conditions))
+
+        self.run_async(check())
+
     def test_knowledge_scope_and_source(self):
         async def check():
             keys = await self.knowledge.search_knowledge("где скачать ключи", service="lk", limit=1)
@@ -163,8 +195,11 @@ class SearchDataTests(unittest.TestCase):
         self.assertEqual(result.response["offers"][0]["offer_id"], "451862")
         self.assertNotIn("license_issues", result.response["offers"][0])
         self.assertEqual(result.trace[0]["trigger"], "explicit_offer_id")
+        self.assertEqual(result.trace[0]["result_ids"]["offers"], ["451862"])
         self.assertIn('"exact_offer_from_catalog"', model.messages[0][-1]["content"])
         self.assertTrue(any(row["status"] == "invalid_arguments_or_evidence" for row in result.trace))
+        self.assertTrue(any(row.get("error_detail") == "offer_license_conditions_not_confirmed"
+                            for row in result.trace))
         self.assertTrue(any("offer_license_conditions_not_confirmed" in (m.get("content") or "")
                             for m in model.messages[-1] if m["role"] == "tool"))
 

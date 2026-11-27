@@ -14,7 +14,19 @@ from uuid import uuid4
 
 STATUSES = {"clarify", "answer", "recommendation", "manager_required"}
 ID_FIELDS = {"offer_ids": ("offers", "offer_id"), "source_ids": ("sources", "source_id")}
-CHECK_FIELDS = {"statuses", *ID_FIELDS}
+CHECK_FIELDS = {"statuses", *ID_FIELDS, "any_offer_ids", "any_source_ids", "forbidden_offer_ids"}
+
+
+def validate_checks(checks, label):
+    if not isinstance(checks, dict) or set(checks) - CHECK_FIELDS:
+        raise ValueError(f"{label}: unsupported automated checks")
+    for field, values in checks.items():
+        if not isinstance(values, list) or not values or any(
+            not isinstance(value, str) or not value.strip() for value in values
+        ):
+            raise ValueError(f"{label}: {field} must be a nonempty list of strings")
+    if set(checks.get("statuses", [])) - STATUSES:
+        raise ValueError(f"{label}: unknown expected status")
 
 
 def load_cases(path, split):
@@ -39,16 +51,12 @@ def load_cases(path, split):
             for item in messages
         ):
             raise ValueError(f"{case_id}: messages must contain ordered user turns")
-        checks = case.get("automated_checks", {})
-        if not isinstance(checks, dict) or set(checks) - CHECK_FIELDS:
-            raise ValueError(f"{case_id}: unsupported automated_checks")
-        for field, values in checks.items():
-            if not isinstance(values, list) or not values or any(
-                not isinstance(value, str) or not value.strip() for value in values
-            ):
-                raise ValueError(f"{case_id}: {field} must be a nonempty list of strings")
-        if set(checks.get("statuses", [])) - STATUSES:
-            raise ValueError(f"{case_id}: unknown expected status")
+        validate_checks(case.get("automated_checks", {}), case_id)
+        turn_checks = case.get("turn_checks", {})
+        if not isinstance(turn_checks, dict) or set(turn_checks) - {str(i) for i in range(1, len(messages) + 1)}:
+            raise ValueError(f"{case_id}: turn_checks keys must be existing 1-based turn numbers")
+        for turn, checks in turn_checks.items():
+            validate_checks(checks, f"{case_id}:turn_{turn}")
         cases.append(case)
     if not cases:
         raise ValueError(f"No approved cases in split {split}; API was not called")
@@ -100,37 +108,50 @@ def check_reply(reply, conversation_id):
     return errors
 
 
+def check_expectations(reply, checks, status_error):
+    errors = []
+    if "statuses" in checks and reply["status"] not in checks["statuses"]:
+        errors.append(status_error)
+    for field, (collection, identifier) in ID_FIELDS.items():
+        found = {row[identifier] for row in reply[collection]}
+        if set(checks.get(field, [])) - found:
+            errors.append(f"missing_expected_{field}")
+        if f"any_{field}" in checks and not found.intersection(checks[f"any_{field}"]):
+            errors.append(f"no_acceptable_{field}")
+        if field == "offer_ids" and found.intersection(checks.get("forbidden_offer_ids", [])):
+            errors.append("forbidden_offer_ids_present")
+    return errors
+
+
 def run_case(case, send):
+    checks = case.get("automated_checks", {})
+    turn_checks = case.get("turn_checks", {})
+    configured = bool(checks or any(turn_checks.values()))
     result = {"case_id": case["case_id"], "turns": [], "formal_errors": [],
-              "expectation_check": "not_configured", "semantic_review": "pending"}
+              "expectation_check": "not_run" if configured else "not_configured", "semantic_review": "pending"}
     conversation_id = None
     for index, message in enumerate(case["messages"], 1):
         start = perf_counter()
+        request_id = str(uuid4())
         try:
             reply = send({"conversation_id": conversation_id, "message": message["text"],
-                          "request_id": str(uuid4())})
+                          "request_id": request_id})
         except (URLError, OSError, ValueError) as exc:
+            result["turns"].append({"request_id": request_id, "latency_ms": round((perf_counter() - start) * 1000)})
             result["formal_errors"].append(f"turn_{index}:transport_{type(exc).__name__}")
-            break
-        result["turns"].append({"latency_ms": round((perf_counter() - start) * 1000), "reply": reply})
+            return result
+        result["turns"].append({"request_id": request_id, "latency_ms": round((perf_counter() - start) * 1000),
+                                "reply": reply})
         errors = check_reply(reply, conversation_id)
         if errors:
             result["formal_errors"].extend(f"turn_{index}:{error}" for error in errors)
-            break
+            return result
+        expected = check_expectations(reply, turn_checks.get(str(index), {}), "unexpected_status")
+        result["formal_errors"].extend(f"turn_{index}:{error}" for error in expected)
         conversation_id = reply["conversation_id"]
-    checks = case.get("automated_checks", {})
-    if not checks:
+    if not configured:
         return result
-    result["expectation_check"] = "not_run"
-    if result["formal_errors"]:
-        return result
-    if "statuses" in checks and reply["status"] not in checks["statuses"]:
-        result["formal_errors"].append("unexpected_final_status")
-    for field, (collection, identifier) in ID_FIELDS.items():
-        wanted = set(checks.get(field, []))
-        found = {row[identifier] for row in reply[collection]}
-        if wanted - found:
-            result["formal_errors"].append(f"missing_expected_{field}")
+    result["formal_errors"].extend(check_expectations(reply, checks, "unexpected_final_status"))
     result["expectation_check"] = "failed" if result["formal_errors"] else "passed"
     return result
 

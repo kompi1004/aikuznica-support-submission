@@ -104,6 +104,17 @@ class ConsultationEngine:
             raise ToolInputError("tool_result_too_large_narrow_query")
         return evidence.ingest(name, raw)
 
+    @staticmethod
+    def _result_ids(result):
+        ids = {}
+        for collection, identifier in (("products", "group_id"), ("offers", "offer_id"),
+                                       ("passages", "source_id"), ("sources", "source_id")):
+            rows = result.get(collection)
+            if isinstance(rows, list):
+                ids[collection] = [row[identifier] for row in rows
+                                   if isinstance(row, dict) and isinstance(row.get(identifier), str)][:20]
+        return ids
+
     async def _prefetch_offer(self, messages, latest_message, evidence, trace):
         offer_id = explicit_offer_id(latest_message)
         if offer_id is None:
@@ -121,6 +132,7 @@ class ConsultationEngine:
             current["exact_offer_from_catalog"] = result
             messages[-1]["content"] = json.dumps(current, ensure_ascii=False)
         trace.append({"kind": "tool", "name": "get_product_options", "status": "ok",
+                      "result_ids": self._result_ids(result),
                       "trigger": "explicit_offer_id", "latency_ms": round((perf_counter() - started) * 1000)})
 
     async def _attach_product_options(self, result, evidence, trace):
@@ -142,6 +154,7 @@ class ConsultationEngine:
                           "trigger": "single_search_result"})
             return
         trace.append({"kind": "tool", "name": "get_product_options", "status": "ok",
+                      "result_ids": self._result_ids(result["catalog_options"]),
                       "trigger": "single_search_result", "latency_ms": round((perf_counter() - started) * 1000)})
 
     async def _loop(self, messages, requirements, users, trace, usage):
@@ -197,7 +210,8 @@ class ConsultationEngine:
                     validate(args, SCHEMAS[call.name])
                     if call.name == "finish_consultation":
                         response = evidence.finish(args, requirements, users)
-                        trace.append({"kind": "tool", "name": call.name, "status": "ok"})
+                        trace.append({"kind": "tool", "name": call.name, "status": "ok",
+                                      "result_ids": self._result_ids(response)})
                         return response
                     key = call.name + json.dumps(args, sort_keys=True, ensure_ascii=False)
                     if key in cache:
@@ -224,9 +238,14 @@ class ConsultationEngine:
                 except Exception:
                     output = {"ok": False, "error": "tool_unavailable",
                               "hint": "Не придумывай результат. Повтори другой запрос или честно обозначь нехватку данных."}
-                trace.append({"kind": "tool", "name": call.name, "arguments": call.arguments,
-                              "status": "ok" if output["ok"] else output["error"], "cached": cached,
-                              "latency_ms": round((perf_counter() - started) * 1000)})
+                entry = {"kind": "tool", "name": call.name, "arguments": call.arguments,
+                         "status": "ok" if output["ok"] else output["error"], "cached": cached,
+                         "latency_ms": round((perf_counter() - started) * 1000)}
+                if output["ok"]:
+                    entry["result_ids"] = self._result_ids(result)
+                elif "detail" in output:
+                    entry["error_detail"] = output["detail"]
+                trace.append(entry)
                 messages.append({"role": "tool", "tool_call_id": call.call_id,
                                  "content": json.dumps(output, ensure_ascii=False)})
                 only_cached_reads = only_cached_reads and cached
