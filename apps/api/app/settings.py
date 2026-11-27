@@ -13,6 +13,7 @@ class Settings:
     base_url: str | None = None
     cors_origins: tuple[str, ...] = ()
     search_pool_size: int = 4
+    internal_api_token: str | None = field(default=None, repr=False)
 
     def __post_init__(self):
         if not self.data_dsn.strip():
@@ -33,6 +34,7 @@ class Settings:
             data_dsn=os.environ.get("SUPPORT_DATA_DSN", ""),
             model=os.environ.get("SUPPORT_LLM_MODEL") or None,
             api_key=os.environ.get("SUPPORT_LLM_API_KEY") or None,
+            internal_api_token=os.environ.get("SUPPORT_INTERNAL_API_TOKEN") or None,
             base_url=os.environ.get("SUPPORT_LLM_BASE_URL") or None,
             cors_origins=tuple(x.strip() for x in os.environ.get("SUPPORT_CORS_ORIGINS", "").split(",") if x.strip()),
             search_pool_size=int(os.environ.get("SUPPORT_SEARCH_POOL_SIZE", "4")),

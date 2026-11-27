@@ -1,3 +1,3 @@
-from .postgres import PostgresChatStorage
+from .postgres import ManagerRequestNotFound, PostgresChatStorage
 
-__all__ = ["PostgresChatStorage"]
+__all__ = ["PostgresChatStorage", "ManagerRequestNotFound"]
