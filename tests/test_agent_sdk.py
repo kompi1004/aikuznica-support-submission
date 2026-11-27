@@ -26,6 +26,7 @@ class SDKWireTests(unittest.IsolatedAsyncioTestCase):
             seen.append(body)
             self.assertEqual(request.url.path, "/v1/chat/completions")
             self.assertEqual(body["tool_choice"], "required")
+            self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
             self.assertEqual(len(body["tools"]), 4)
             if len(seen) == 1:
                 name, args = "search_knowledge", {
@@ -51,7 +52,7 @@ class SDKWireTests(unittest.IsolatedAsyncioTestCase):
             tools = SearchTools(AsyncMock(), AsyncMock(), AsyncMock(return_value={
                 "passages": [{"source_id": "wire-kb", "url": "https://example.org/help", "service": "lk",
                               "title": "Тест", "text": "Тестовый текст", "retrieved_at": "test"}], "warnings": []}))
-            engine = ConsultationEngine(OpenAIChatModel(client, "test-wire-model"), tools)
+            engine = ConsultationEngine(OpenAIChatModel(client, "@cf/google/gemma-4-26b-a4b-it"), tools)
             result = await engine.run("Где ключи?")
         self.assertEqual(result.response["status"], "answer")
         self.assertEqual(result.usage[0]["input_tokens"], 11)

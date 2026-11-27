@@ -37,10 +37,13 @@ class OpenAIChatModel:
         self.max_completion_tokens = max_completion_tokens
 
     async def complete(self, messages, tools):
+        options = {}
+        if self.model == "@cf/google/gemma-4-26b-a4b-it":
+            options["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
         response = await self.client.chat.completions.create(
             model=self.model, messages=messages, tools=tools,
             tool_choice="required", parallel_tool_calls=False,
-            max_completion_tokens=self.max_completion_tokens,
+            max_completion_tokens=self.max_completion_tokens, **options,
         )
         message = response.choices[0].message
         usage = response.usage
