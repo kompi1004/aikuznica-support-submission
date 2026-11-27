@@ -1,5 +1,6 @@
 import { createOperatorApi } from "./lib/operator-api.js";
 import { el, link, offerCard } from "./lib/view.js";
+import { operatorContext } from "./lib/operator-context.js";
 
 const $ = id => document.getElementById(id);
 const api = createOperatorApi({ baseUrl: window.SUPPORT_CONFIG?.apiBaseUrl || "" });
@@ -58,21 +59,23 @@ function renderList(rows) {
 
 function renderDetail(row) {
   const snapshot = row.snapshot;
+  const context = operatorContext(snapshot);
   const heading = el("div", "detail-heading");
   heading.append(el("p", "eyebrow", statusLabel(row.status) + " · " + dateLabel(row.created_at)), el("h2", "", "Заявка " + row.manager_request_id), el("p", "snapshot-note", "Сохранённый контекст на момент отправки заявки"));
   const reason = el("section", "detail-reason");
-  reason.append(el("h3", "", "Причина обращения"), el("p", "message-text", snapshot.reason));
+  reason.append(el("h3", "", "Вопрос специалисту / причина обращения"), el("p", "message-text", context.question));
   const requirements = el("section", "detail-requirements");
-  requirements.append(el("h3", "", "Требования"));
-  const fields = Object.entries(snapshot.requirements).filter(([, value]) => value && value.value != null);
-  if (fields.length) {
+  requirements.append(el("h3", "", "Что известно"));
+  if (context.known.length) {
     const list = el("dl");
-    for (const [name, value] of fields) {
-      list.append(el("dt", "", { product: "Продукт", users: "Количество", updates: "Обновления" }[name] || name), el("dd", "", String(value.value)));
-      if (typeof value.evidence_quote === "string") list.append(el("dd", "requirement-evidence", "Основание: «" + value.evidence_quote + "»"));
+    for (const item of context.known) {
+      list.append(el("dt", "", item.label), el("dd", "", item.value));
+      if (item.evidence) list.append(el("dd", "requirement-evidence", "Основание: «" + item.evidence + "»"));
     }
     requirements.append(list);
   } else requirements.append(el("p", "", "Требования в снимке не зафиксированы."));
+  const missing = el("section", "detail-missing");
+  missing.append(el("h3", "", "Что нужно проверить"), el("p", "message-text", context.needsCheck || "Недостающие сведения отдельно не перечислены в снимке. Сверьте вопрос специалисту и историю диалога."));
   const products = el("section", "detail-products");
   products.append(el("h3", "", "Проверенные предложения"));
   if (snapshot.offers.length) for (const offer of snapshot.offers) products.append(offerCard(offer));
@@ -86,7 +89,7 @@ function renderDetail(row) {
     for (const source of Array.isArray(message.sources) ? message.sources : []) if (source && typeof source === "object") item.append(link("source-link", source.title || source.service || "Источник", source.url));
     history.append(item);
   }
-  $("request-detail").replaceChildren(heading, reason, requirements, products, history, el("p", "detail-conversation", "Диалог: " + snapshot.conversation_id));
+  $("request-detail").replaceChildren(heading, requirements, missing, reason, products, history, el("p", "detail-conversation", "Диалог: " + snapshot.conversation_id));
 }
 
 function openRequest(id) {

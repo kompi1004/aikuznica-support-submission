@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { ApiError, createApi } from "../lib/api.js";
 import { ChatSession } from "../lib/session.js";
 import { createOperatorApi } from "../lib/operator-api.js";
+import { operatorContext } from "../lib/operator-context.js";
 
 const memory = () => {
   const data = new Map();
@@ -125,4 +126,23 @@ test("unknown request number stays an error with no synthetic card", async () =>
   const api = createOperatorApi({ fetchImpl: async url => response(url.includes("?limit") ? { requests: [] } : {}, url.includes("?limit") ? 200 : 404) });
   await api.signIn("test-key");
   await assert.rejects(api.detail("missing"), error => error.code === "manager_request_not_found");
+});
+
+test("operator context preserves 500 ARM devices and the server's uncertainty without inferring compatibility", () => {
+  const snapshot = {
+    requirements: {
+      product: { value: "РЕД ОС", evidence_quote: "Нужна РЕД ОС" },
+      quantity: { value: "500", evidence_quote: "500 ARM-планшетов" },
+      platform: { value: "ARM-планшеты", evidence_quote: "500 ARM-планшетов" },
+    },
+    messages: [{ role: "assistant", manager_reason: "Проверить совместимость конкретных моделей устройств и лицензирование всего парка." }],
+    reason: "Помощь с выбором лицензий на весь парк",
+  };
+  const context = operatorContext(snapshot);
+  assert.equal(context.known.find(item => item.label === "Количество").value, "500");
+  assert.equal(context.known.find(item => item.label === "Платформа").value, "ARM-планшеты");
+  assert.equal(context.needsCheck, snapshot.messages[0].manager_reason);
+  assert.equal(context.question, snapshot.reason);
+  assert.equal(operatorContext({ requirements: {}, messages: [], reason: "Помощь" }).needsCheck, null);
+  assert.deepEqual(snapshot.requirements.quantity, { value: "500", evidence_quote: "500 ARM-планшетов" });
 });
