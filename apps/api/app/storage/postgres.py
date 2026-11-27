@@ -21,8 +21,13 @@ from ..api.chat import (
 logger = logging.getLogger(__name__)
 
 
-class ManagerRequestNotFound(LookupError):
-    """The requested immutable queue record does not exist."""
+try:
+    # PR #41 owns the HTTP port exception. Keep this storage branch usable on the
+    # earlier main as well, while ensuring the integrated route catches the same type.
+    from ..api.chat import ManagerRequestNotFound
+except ImportError:
+    class ManagerRequestNotFound(LookupError):
+        """The requested immutable queue record does not exist."""
 
 
 def lock_key(namespace, value):
