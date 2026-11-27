@@ -64,6 +64,8 @@ function renderDetail(row) {
   heading.append(el("p", "eyebrow", statusLabel(row.status) + " · " + dateLabel(row.created_at)), el("h2", "", "Заявка " + row.manager_request_id), el("p", "snapshot-note", "Сохранённый контекст на момент отправки заявки"));
   const reason = el("section", "detail-reason");
   reason.append(el("h3", "", "Вопрос специалисту / причина обращения"), el("p", "message-text", context.question));
+  if (context.question !== snapshot.reason) reason.append(el("p", "", "Причина обращения: " + snapshot.reason));
+  if (context.customerQuestion) reason.append(el("h3", "", "Последний вопрос клиента"), el("p", "message-text", context.customerQuestion));
   const requirements = el("section", "detail-requirements");
   requirements.append(el("h3", "", "Что известно"));
   if (context.known.length) {

@@ -146,3 +146,18 @@ test("operator context preserves 500 ARM devices and the server's uncertainty wi
   assert.equal(operatorContext({ requirements: {}, messages: [], reason: "Помощь" }).needsCheck, null);
   assert.deepEqual(snapshot.requirements.quantity, { value: "500", evidence_quote: "500 ARM-планшетов" });
 });
+
+test("operator consumes the optional server brief and keeps legacy requirements when it is partial", () => {
+  const context = operatorContext({
+    requirements: { devices: { value: "500", evidence_quote: "500 планшетов" } },
+    messages: [{ role: "user", text: "Предыдущий вопрос" }, { role: "assistant", manager_reason: "Старое основание" }],
+    reason: "Прямая причина клиента",
+    operator_brief: { known_requirements: { architecture: "ARM", product: "РЕД ОС" }, customer_question: "Можно одну лицензию на все?", question_for_operator: "Проверить модели планшетов и лицензирование 500 устройств." },
+  });
+  assert.equal(context.known.find(item => item.label === "Количество устройств").value, "500");
+  assert.equal(context.known.find(item => item.label === "Архитектура").value, "ARM");
+  assert.equal(context.customerQuestion, "Можно одну лицензию на все?");
+  assert.equal(context.question, "Проверить модели планшетов и лицензирование 500 устройств.");
+  assert.equal(context.needsCheck, context.question);
+  assert.equal(operatorContext({ reason: "Тендер", messages: [], operator_brief: { customer_question: null, question_for_operator: "Тендер", known_requirements: {} } }).customerQuestion, null);
+});
