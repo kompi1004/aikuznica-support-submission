@@ -1,6 +1,7 @@
 """A bounded model/tool loop, independent from HTTP and database transactions."""
 
 import asyncio
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
 import json
@@ -34,6 +35,31 @@ class AgentError(Exception):
         self.code = code
         self.trace = trace or []
         self.usage = usage or []
+
+
+def _has_repeated_sentences(text):
+    sentences = re.split(r"(?<=[.!?…])\s+|\n+", text.casefold())
+    counts = Counter()
+    for sentence in sentences:
+        words = re.findall(r"[^\W_]+", sentence)
+        if len(words) >= 5:
+            phrase = " ".join(words)
+            counts[phrase] += 1
+            if counts[phrase] >= 3:
+                return True
+    return False
+
+
+def _fallback_after_invalid_output(requirements, trace, reason):
+    trace.append({"kind": "rule", "name": "invalid_model_output_fallback", "reason": reason})
+    return {
+        "text": "Не удалось сформировать ответ. Можно повторить запрос или передать оператору контекст диалога.",
+        "status": "manager_required",
+        "offers": [],
+        "sources": [],
+        "requirements": requirements,
+        "manager_reason": "Помочь клиенту с вопросом из диалога.",
+    }
 
 
 def _reject_constant(value):
@@ -233,8 +259,13 @@ class ConsultationEngine:
                 trace.append({"kind": "model", "round": round_number, "status": "unavailable"})
                 raise AgentError("model_unavailable", trace, usage) from None
             usage.append({"model": reply.model, **reply.usage})
-            trace.append({"kind": "model", "round": round_number, "status": "ok",
-                          "latency_ms": round((perf_counter() - started) * 1000)})
+            model_entry = {"kind": "model", "round": round_number, "status": "ok",
+                           "latency_ms": round((perf_counter() - started) * 1000)}
+            if reply.finish_reason is not None:
+                model_entry["finish_reason"] = reply.finish_reason
+            trace.append(model_entry)
+            if reply.finish_reason == "length":
+                return _fallback_after_invalid_output(requirements, trace, "model_token_limit")
             if not 1 <= len(reply.calls) <= 4:
                 raise AgentError("invalid_model_protocol", trace, usage)
             batch_ids = set()
@@ -267,6 +298,8 @@ class ConsultationEngine:
                     args = json.loads(call.arguments, parse_constant=_reject_constant)
                     validate(args, SCHEMAS[call.name])
                     if call.name == "finish_consultation":
+                        if _has_repeated_sentences(args["text"]):
+                            return _fallback_after_invalid_output(requirements, trace, "repeated_answer_text")
                         if args["status"] == "clarify" and PENDING_SEARCH.search(args["text"]):
                             if not finalize:
                                 raise ToolInputError("search_progress_is_not_a_result")

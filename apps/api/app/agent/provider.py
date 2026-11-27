@@ -22,6 +22,7 @@ class ModelReply:
     content: str | None = None
     usage: dict = field(default_factory=dict)
     model: str | None = None
+    finish_reason: str | None = None
 
 
 class ChatModel(Protocol):
@@ -45,7 +46,8 @@ class OpenAIChatModel:
             tool_choice="required", parallel_tool_calls=False,
             max_completion_tokens=self.max_completion_tokens, **options,
         )
-        message = response.choices[0].message
+        choice = response.choices[0]
+        message = choice.message
         usage = response.usage
         cached = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", None)
         return ModelReply(
@@ -56,4 +58,5 @@ class OpenAIChatModel:
                    "output_tokens": getattr(usage, "completion_tokens", None),
                    "cached_input_tokens": cached},
             model=response.model,
+            finish_reason=getattr(choice, "finish_reason", None),
         )
