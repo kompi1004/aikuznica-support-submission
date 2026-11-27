@@ -53,6 +53,7 @@ class KnowledgeSearch:
                     SELECT source_id, service, group_ids, payload,
                            CASE WHEN document @@ all_terms THEN 2 ELSE 0 END
                            + CASE WHEN document @@ phrase THEN 1 ELSE 0 END
+                           + CASE WHEN to_tsvector('russian', lower(title)) @@ any_term THEN 4 ELSE 0 END
                            + ts_rank_cd(document, any_term, 32) AS rank
                     FROM support_data.knowledge CROSS JOIN terms
                     WHERE document @@ any_term

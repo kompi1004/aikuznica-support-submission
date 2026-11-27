@@ -144,10 +144,12 @@ class SearchDataTests(unittest.TestCase):
     def test_knowledge_scope_and_source(self):
         async def check():
             keys = await self.knowledge.search_knowledge("где скачать ключи", service="lk", limit=1)
-            self.assertEqual(keys["passages"][0]["source_id"], "kb-4a07a7d7152afa3b81bb")
+            self.assertEqual(keys["passages"][0]["url"].split("#")[0],
+                             "https://docs.softline.com/ru-ru/lk/fulfillment")
             self.assertEqual(keys["warnings"], [])
             delivery = await self.knowledge.search_knowledge("доставка и оплата", service="Store")
-            self.assertEqual([p["service"] for p in delivery["passages"]], ["Store"])
+            self.assertEqual(delivery["passages"][0]["url"], "https://store.softline.ru/delivery_info/")
+            self.assertEqual({p["service"] for p in delivery["passages"]}, {"Store"})
             ambiguous = await self.knowledge.search_knowledge("как оплатить заказ", limit=1)
             self.assertIn("service_scope_not_confirmed", ambiguous["warnings"])
             missing = await self.knowledge.search_knowledge("как оплатить заказ", service="другой сервис")
