@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import json
 from time import perf_counter
 
-from ..catalog.licensing import customer_conditions
+from ..catalog.licensing import customer_conditions, explicit_offer_id
 from .evidence import Evidence
 from .prompt import SYSTEM_PROMPT
 from .provider import ChatModel
@@ -97,9 +97,57 @@ class ConsultationEngine:
             raise AgentError("turn_timeout", trace, usage) from None
         return TurnResult(response, trace, usage, round((perf_counter() - started) * 1000))
 
+    async def _read_evidence(self, name, args, license_conditions, evidence):
+        raw = await asyncio.wait_for(self.tools.execute(name, args, license_conditions=license_conditions),
+                                     timeout=self.tool_timeout_seconds)
+        if len(json.dumps(raw, ensure_ascii=False)) > self.max_tool_chars:
+            raise ToolInputError("tool_result_too_large_narrow_query")
+        return evidence.ingest(name, raw)
+
+    async def _prefetch_offer(self, messages, latest_message, evidence, trace):
+        offer_id = explicit_offer_id(latest_message)
+        if offer_id is None:
+            return
+        args = {"group_id": None, "offer_id": offer_id, "limit": 1}
+        started = perf_counter()
+        try:
+            result = await self._read_evidence("get_product_options", args, evidence.license_conditions, evidence)
+        except Exception:
+            trace.append({"kind": "tool", "name": "get_product_options", "status": "tool_unavailable",
+                          "trigger": "explicit_offer_id"})
+            return
+        if result["offers"]:
+            current = json.loads(messages[-1]["content"])
+            current["exact_offer_from_catalog"] = result
+            messages[-1]["content"] = json.dumps(current, ensure_ascii=False)
+        trace.append({"kind": "tool", "name": "get_product_options", "status": "ok",
+                      "trigger": "explicit_offer_id", "latency_ms": round((perf_counter() - started) * 1000)})
+
+    async def _attach_product_options(self, result, evidence, trace):
+        products = result["products"]
+        if len(products) != 1 or not isinstance(products[0], dict):
+            return
+        product = products[0]
+        offer_id = product.get("offer_id")
+        group_id = product.get("group_id") if not offer_id and evidence.license_conditions else None
+        if not (offer_id or group_id):
+            return
+        started = perf_counter()
+        try:
+            result["catalog_options"] = await self._read_evidence(
+                "get_product_options", {"offer_id": offer_id, "group_id": group_id, "limit": 1 if offer_id else 3},
+                evidence.license_conditions, evidence)
+        except Exception:
+            trace.append({"kind": "tool", "name": "get_product_options", "status": "tool_unavailable",
+                          "trigger": "single_search_result"})
+            return
+        trace.append({"kind": "tool", "name": "get_product_options", "status": "ok",
+                      "trigger": "single_search_result", "latency_ms": round((perf_counter() - started) * 1000)})
+
     async def _loop(self, messages, requirements, users, trace, usage):
         license_conditions = customer_conditions(users)
         evidence, cache = Evidence(license_conditions=license_conditions), {}
+        await self._prefetch_offer(messages, users[-1], evidence, trace)
         definitions = tool_definitions()
         finish_only = False
         for round_number in range(1, self.max_rounds + 1):
@@ -156,13 +204,9 @@ class ConsultationEngine:
                         result = cache[key]
                         cached = True
                     else:
-                        raw = await asyncio.wait_for(self.tools.execute(call.name, args,
-                                                                        license_conditions=license_conditions),
-                                                     timeout=self.tool_timeout_seconds)
-                        # Refuse oversized results before accepting their evidence. Ask for a narrower query.
-                        if len(json.dumps(raw, ensure_ascii=False)) > self.max_tool_chars:
-                            raise ToolInputError("tool_result_too_large_narrow_query")
-                        result = evidence.ingest(call.name, raw)
+                        result = await self._read_evidence(call.name, args, license_conditions, evidence)
+                        if call.name == "search_products":
+                            await self._attach_product_options(result, evidence, trace)
                         cache[key] = result
                     output = {"ok": True, "data": result}
                 except ToolInputError as exc:
