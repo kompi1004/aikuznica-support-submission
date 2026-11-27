@@ -202,6 +202,14 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.trace[0]["result_ids"]["passages"], ["test-kb"])
         tools.search_knowledge.assert_awaited_once_with(query="google workspace счет", group_ids=None, service="lk", limit=6)
 
+    async def test_invoice_instruction_without_service_clarifies_before_model(self):
+        model, tools = ScriptedModel(), tools_for()
+        result = await ConsultationEngine(model, tools).run("Здравствуйте! А как выставить счёт на следующий месяц?")
+        self.assertEqual(result.response["status"], "clarify")
+        self.assertIn("какого сервиса", result.response["text"])
+        self.assertEqual(model.messages, [])
+        tools.search_knowledge.assert_not_awaited()
+
     async def test_availability_notice_preserves_the_reason_and_known_price(self):
         tools = tools_for()
         tools.get_product_options.return_value["offers"][0]["availability"] = False
@@ -209,8 +217,9 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                                               manager_reason="Нужна новая лицензия."))
         reply = (await ConsultationEngine(model, tools).run("Можно купить новую лицензию?")).response
         self.assertIn("Нужна новая лицензия", reply["manager_reason"])
-        self.assertIn("возможность поставки", reply["manager_reason"])
+        self.assertIn("возможность поставки", reply["manager_reason"].casefold())
         self.assertNotIn("цену", reply["manager_reason"])
+        self.assertEqual(reply["requirements"]["purchase_intent"]["value"], "новая лицензия")
 
     async def test_repeated_tool_call_cached_within_turn_but_not_across_turns(self):
         tools = tools_for()

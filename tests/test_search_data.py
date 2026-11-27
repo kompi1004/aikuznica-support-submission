@@ -9,7 +9,7 @@ import unittest
 from xml.etree.ElementTree import ParseError
 
 from test_agent import ScriptedModel, call, finish
-from apps.api.app.catalog.licensing import customer_conditions, explicit_offer_id, license_issues
+from apps.api.app.catalog.licensing import customer_conditions, customer_handoff_requirements, explicit_offer_id, license_issues
 
 
 DSN = os.getenv("SUPPORT_DATA_TEST_DSN")
@@ -57,6 +57,12 @@ class LicenseConditionTests(unittest.TestCase):
             {"field": "количество компьютеров или узлов", "status": "unknown"},
             {"field": "размер заказа", "status": "mismatch"},
         ])
+
+    def test_operator_device_facts_are_recovered_from_multiple_turns(self):
+        facts = customer_handoff_requirements(["Нужна РЕД ОС для 500 планшетов.", "Они на ARM. Можно одну лицензию на все?"])
+        self.assertEqual(facts["devices"], {"value": "500", "evidence_quote": "500 планшетов"})
+        self.assertEqual(facts["architecture"], {"value": "ARM", "evidence_quote": "ARM"})
+        self.assertEqual(customer_handoff_requirements(["Пока сравниваем ARM и x86_64."]), {})
 
 
 @unittest.skipUnless(DSN, "Set SUPPORT_DATA_TEST_DSN to a test DB seeded with catalog and knowledge")

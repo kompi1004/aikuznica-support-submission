@@ -63,6 +63,14 @@ def _procedural_query(users):
     return None
 
 
+def _needs_invoice_service(users):
+    latest = users[-1].casefold().replace("ё", "е")
+    mentions_service = re.search(r"\bgoogle workspace\b|\bsoftline подписки\b|\b(?:lk|store|subs|googleapps)\.softline\.ru\b",
+                                 " ".join(users[-2:]).casefold())
+    return (not mentions_service and "следующ" in latest and "месяц" in latest
+            and re.search(r"\b(?:как|где)\s+(?:выставить|сформировать|получить|найти)\s+счет\b", latest))
+
+
 class ConsultationEngine:
     def __init__(self, model: ChatModel, tools: SearchTools, *, max_rounds=8,
                  timeout_seconds=60, tool_timeout_seconds=10, max_tool_chars=60000,
@@ -102,6 +110,10 @@ class ConsultationEngine:
         users.append(message)
         if len(json.dumps(messages, ensure_ascii=False)) > self.max_context_chars:
             raise AgentError("context_limit")
+        if _needs_invoice_service(users):
+            return TurnResult({"text": "Для какого сервиса или подписки вам нужен счёт на следующий месяц?",
+                               "status": "clarify", "offers": [], "sources": [], "requirements": requirements,
+                               "manager_reason": None}, [{"kind": "rule", "name": "clarify_invoice_service"}], [], 0)
         trace, usage = [], []
         started = perf_counter()
         try:

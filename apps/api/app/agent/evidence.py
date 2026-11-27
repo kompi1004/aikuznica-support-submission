@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation
 import re
 from urllib.parse import urlsplit
 
-from ..catalog.licensing import license_issues
+from ..catalog.licensing import customer_handoff_requirements, license_issues
 from .schemas import ToolInputError
 
 UNKNOWN = {"", "другое или отсутствует", "не определено", "не определен", "неизвестно"}
@@ -186,16 +186,21 @@ class Evidence:
         for feature in PROTECTION_FEATURES:
             updated.pop(feature, None)
         updated.update(self.required_capabilities)
+        updated.update(customer_handoff_requirements(user_messages))
         offers = [deepcopy(self.offers[key]) for key in offer_ids]
         source_ids = list(dict.fromkeys(source_ids + [self.offer_sources[key] for key in offer_ids]))
         status, reason, text = args["status"], args["manager_reason"], args["text"]
-        unknown_price = any(offer["price"] is None or offer["currency"] is None for offer in offers)
+        unknown_price = sum(offer["price"] is None or offer["currency"] is None for offer in offers)
         uncertain_availability = any(offer["availability"] is not True for offer in offers)
         if unknown_price or uncertain_availability:
             status = "manager_required"
-            condition = ("цену и возможность поставки" if unknown_price and uncertain_availability else
-                         "цену" if unknown_price else "возможность поставки")
-            note = f"Для показанных позиций нужно уточнить у менеджера {condition}."
+            notes = []
+            if unknown_price:
+                scope = "части позиций" if unknown_price < len(offers) else "показанных позиций"
+                notes.append(f"Для {scope} нужно уточнить цену у менеджера.")
+            if uncertain_availability:
+                notes.append("Возможность поставки позиций без подтверждённой доступности уточнит менеджер.")
+            note = " ".join(notes)
             reason = f"{reason} {note}" if reason else note
             text += f"\n\n{note}"
         if status == "manager_required" and not reason:

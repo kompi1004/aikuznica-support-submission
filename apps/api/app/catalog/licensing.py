@@ -12,7 +12,9 @@ MODE = re.compile(r"\b(локальн\w*|сетев\w*)\s+(?:(?:бессроч\w
 PLATFORM = re.compile(r"\b(windows(?:\s+(?:server\s+)?\d{1,4}(?:\.\d+)?)?|linux|macos|mac\s+os)\b", re.I)
 KIND = re.compile(r"\b((?:нов\w*|полн\w*|базов\w*)\s+лиценз\w*|полн\w*\s+верси\w*|"
                   r"перв\w*\s+покуп\w*|продлен\w*)\b", re.I)
-COUNT = re.compile(r"(?<![\d-])(\d{1,9})\s*(пользовател\w*|рабоч\w*\s+(?:станци\w*|мест\w*)|узл\w*|компьютер\w*|пк|устройств\w*|штук\w*|шт\.?|лицензий)\b", re.I)
+COUNT = re.compile(r"(?<![\d-])(\d{1,9})\s*(пользовател\w*|рабоч\w*\s+(?:станци\w*|мест\w*)|узл\w*|компьютер\w*|пк|устройств\w*|планшет\w*|кпк|штук\w*|шт\.?|лицензий)\b", re.I)
+ARCHITECTURE = re.compile(r"\b(?:ARM64|ARM|aarch64|x86_64)\b", re.I)
+PURCHASE_LABELS = {"full": "новая лицензия", "renewal": "продление"}
 MINIMUM = re.compile(r"от\s+(\d+)\s*(?:до\s+(\d+)\s*)?шт", re.I)
 NODE_RANGE = re.compile(r"к-во узлов\s*:?\s*от\s+(\d+)\s+до\s+(\d+)", re.I)
 EXPLICIT_OFFER = re.compile(
@@ -113,6 +115,26 @@ def customer_conditions(messages):
         found.update({field: _single(values) for field, values in counts.items()})
         result.update({field: value for field, value in found.items() if value})
     return result
+
+
+def customer_handoff_requirements(messages):
+    facts = {}
+    for message in messages:
+        lowered = message.lower()
+        options = {
+            "devices": {match[1]: match[0] for match in COUNT.finditer(message)
+                        if _count_field(match[2].casefold()) == "devices" and _affirmative(lowered, match)
+                        and not re.search(r"\d\s*[-–—]\s*$", message[:match.start()])},
+            "architecture": {match[0].upper(): match[0] for match in ARCHITECTURE.finditer(message)
+                             if _affirmative(lowered, match)},
+            "purchase_intent": {PURCHASE_LABELS[kind]: match[0] for match in KIND.finditer(message)
+                                if (kind := _kind(_text(match[1]))) in PURCHASE_LABELS and _affirmative(lowered, match)},
+        }
+        for field, observed in options.items():
+            if len(observed) == 1:
+                value, quote = next(iter(observed.items()))
+                facts[field] = {"value": value, "evidence_quote": quote}
+    return facts
 
 
 def _summary(offer):
