@@ -16,6 +16,9 @@ coverage/
 .env.*
 !.env.example
 data/local/
+data/raw/
+render-db.txt
+render-demo-access.txt
 data/indexes/
 data/processed/
 var/

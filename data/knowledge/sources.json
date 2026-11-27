@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "source_document": "data/raw/knowledge-links.docx",
+  "seeds": [
+    "https://docs.softline.com/ru-ru",
+    "https://store.softline.ru/delivery_info/"
+  ],
+  "sections": [
+    {"url": "https://docs.softline.com/ru-ru/lk", "service": "Личный кабинет lk.softline.ru", "scope": "Инструкции общего личного кабинета; отдельные продукты, договоры и исключения проверяются в статье. Не распространять на другие кабинеты."},
+    {"url": "https://docs.softline.com/ru-ru/subscriptions", "service": "Softline Подписки", "scope": "Только сервис подписок. Не переносить оплату, баланс и продление на покупки Store."},
+    {"url": "https://docs.softline.com/ru-ru/id", "service": "Softline ID", "scope": "Учётная запись Softline ID; не все правила других кабинетов и подписок относятся к ней."},
+    {"url": "https://store.softline.ru/delivery_info/", "service": "Store", "scope": "Инструкции интернет-магазина Store; не подтверждают состояние конкретного заказа, цену или поставку."}
+  ],
+  "excluded_paths": [
+    "/ru-ru/id/oAuth2-",
+    "/ru-ru/id/oidc-",
+    "/ru-ru/id/testing"
+  ],
+  "max_pages": 120,
+  "excerpt_words": 150
+}
