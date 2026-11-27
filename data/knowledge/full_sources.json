@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "base_plan": "sources.json",
+  "additional_sections": [
+    {"url": "https://docs.softline.com/ru-ru/vendors", "service": "Softline Vendors", "scope": "Только кабинет и процессы Softline Vendors; не правила покупки в Store."},
+    {"url": "https://docs.softline.com/ru-ru/checkout", "service": "Softline Checkout", "scope": "Только сервис Softline Checkout; применимость к другим витринам и кабинетам не установлена."},
+    {"url": "https://docs.softline.com/ru-ru/merchant-portal", "service": "Softline Merchant Portal", "scope": "Кабинет продавца Merchant Portal; не клиентский кабинет покупателя Store."},
+    {"url": "https://docs.softline.com/ru-ru/payment", "service": "Softline Payments", "scope": "Процессы Softline Payments; не переносить на оплату заказов Store или подписок."},
+    {"url": "https://docs.softline.com/ru-ru/allsoft", "service": "Allsoft", "scope": "Продажи и процессы маркетплейса Allsoft; не интернет-магазин Store."}
+  ],
+  "excluded_paths": [],
+  "max_pages": 800,
+  "chunk_chars": 2800,
+  "max_document_chars": 1000000
+}
