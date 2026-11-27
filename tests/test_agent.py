@@ -156,6 +156,62 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.response["sources"][0]["source_id"], "test-kb")
         self.assertEqual(result.response["sources"][0]["service"], "lk")
 
+    async def test_key_instructions_are_fetched_before_the_model_can_escalate(self):
+        tools = tools_for()
+        tools.search_knowledge.return_value["passages"][0]["url"] = "https://docs.softline.com/ru-ru/lk/fulfillment#keys"
+        model = ScriptedModel(
+            finish(status="manager_required", manager_reason="Нужно обратиться в поддержку."),
+            finish(status="answer", text="Откройте раздел «Дистрибутивы и ключи».", source_ids=["test-kb"]),
+        )
+        result = await ConsultationEngine(model, tools).run("Купили лицензию в lk.softline.ru. Где скачать ключ?")
+        self.assertEqual(result.response["status"], "answer")
+        self.assertEqual(result.trace[0]["trigger"], "procedure")
+        self.assertTrue(any(t.get("error_detail") == "cite_procedural_guidance" for t in result.trace))
+        self.assertIn("procedural_guidance", model.messages[0][-1]["content"])
+
+    async def test_protection_recommendation_requires_all_product_linked_capabilities(self):
+        tools = tools_for()
+        tools.search_knowledge.return_value["passages"][0].update(
+            group_ids=["test-group"], offer_ids=["test-offer"], confirmed_capabilities=["file_protection"])
+        model = ScriptedModel(
+            OPTIONS, call("search_knowledge", query="Защита почты и файлов", group_ids=["test-group"], service=None, limit=3),
+            finish(status="recommendation", offer_ids=["test-offer"], source_ids=["test-kb"]),
+            finish(text="Уточните почтовую платформу."),
+        )
+        result = await ConsultationEngine(model, tools).run("Нужна защита почты и файлов для 50 сотрудников.")
+        self.assertEqual(result.response["status"], "clarify")
+        self.assertTrue(any(t.get("error_detail") == "offer_capabilities_not_confirmed" for t in result.trace))
+        self.assertEqual(set(result.response["requirements"]), {"file_protection", "mail_protection"})
+
+        tools.search_knowledge.return_value["passages"][0]["confirmed_capabilities"].append("mail_protection")
+        verified = ScriptedModel(
+            OPTIONS, call("search_knowledge", query="Защита почты и файлов", group_ids=["test-group"], service=None, limit=3),
+            finish(status="recommendation", offer_ids=["test-offer"], source_ids=["test-kb"]),
+        )
+        reply = await ConsultationEngine(verified, tools).run("Нужна защита почты и файлов для 50 сотрудников.")
+        self.assertEqual(reply.response["status"], "recommendation")
+
+    async def test_workspace_followup_uses_only_applicable_invoice_faq(self):
+        tools = tools_for()
+        tools.search_knowledge.return_value["passages"][0].update(
+            url="https://docs.softline.com/ru-ru/lk/invoices#faq", text="Заказы Google Workspace доступны в кабинете платформы.")
+        model = ScriptedModel(finish(status="answer", text="Заказ ищите в кабинете платформы.", source_ids=["test-kb"]))
+        result = await ConsultationEngine(model, tools).run(
+            "Речь о Google Workspace, сейчас открываю lk.softline.ru.",
+            history=[{"role": "user", "text": "Как выставить счёт на следующий месяц?"}])
+        self.assertEqual(result.trace[0]["result_ids"]["passages"], ["test-kb"])
+        tools.search_knowledge.assert_awaited_once_with(query="google workspace счет", group_ids=None, service="lk", limit=6)
+
+    async def test_availability_notice_preserves_the_reason_and_known_price(self):
+        tools = tools_for()
+        tools.get_product_options.return_value["offers"][0]["availability"] = False
+        model = ScriptedModel(OPTIONS, finish(status="manager_required", offer_ids=["test-offer"],
+                                              manager_reason="Нужна новая лицензия."))
+        reply = (await ConsultationEngine(model, tools).run("Можно купить новую лицензию?")).response
+        self.assertIn("Нужна новая лицензия", reply["manager_reason"])
+        self.assertIn("возможность поставки", reply["manager_reason"])
+        self.assertNotIn("цену", reply["manager_reason"])
+
     async def test_repeated_tool_call_cached_within_turn_but_not_across_turns(self):
         tools = tools_for()
         engine = ConsultationEngine(ScriptedModel(OPTIONS, OPTIONS, finish()), tools)

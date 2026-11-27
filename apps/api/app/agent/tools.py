@@ -16,7 +16,7 @@ class SearchTools:
             return await self.search_products(**arguments, filters=None)
         if name == "get_product_options":
             arguments = {key: None if key in {"group_id", "offer_id"}
-                         and isinstance(value, str) and value.strip().casefold() == "null" else value
+                         and isinstance(value, str) and value.strip().casefold() in {"null", "none"} else value
                          for key, value in arguments.items()}
             if (arguments["group_id"] is None) == (arguments["offer_id"] is None):
                 raise ToolInputError("provide_exactly_one_product_identifier")

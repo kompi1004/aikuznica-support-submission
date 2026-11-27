@@ -11,6 +11,25 @@ from .schemas import ToolInputError
 UNKNOWN = {"", "другое или отсутствует", "не определено", "не определен", "неизвестно"}
 MONEY = re.compile(r"(?:\d[\d\s.,]*\s*(?:₽|руб\w*|rur\b|rub\b|usd\b|eur\b|доллар\w*|евро\b|[$€]))|(?:[$€₽]\s*\d)", re.I)
 URL = re.compile(r"https?://\S+", re.I)
+PROTECTION_REQUEST = re.compile(r"\bзащит\w*\s+(?:электронн\w*\s+)?(?:почт\w*|файл\w*)(?:\s*[,и]\s*(?:почт\w*|файл\w*))?", re.I)
+PROTECTION_FEATURES = {"mail_protection": ("почт", "защита почты"),
+                       "file_protection": ("файл", "защита файлов")}
+PROTECTION_REMOVED = re.compile(r"\b(?:без|не)\s+$")
+
+
+def requested_protection(messages):
+    features = {}
+    for text in messages:
+        for match in PROTECTION_REQUEST.finditer(text):
+            current = {feature: {"value": label, "evidence_quote": match[0]}
+                       for feature, (stem, label) in PROTECTION_FEATURES.items() if stem in match[0].casefold()}
+            before = text[max(0, match.start() - 20):match.start()].casefold()
+            if PROTECTION_REMOVED.search(before):
+                for feature in current:
+                    features.pop(feature, None)
+            else:
+                features.update(current)
+    return features
 
 
 def known(value):
@@ -58,12 +77,15 @@ def normalize_offer(raw, snapshot):
 
 
 class Evidence:
-    def __init__(self, *, license_conditions=None):
+    def __init__(self, *, license_conditions=None, required_capabilities=None):
         self.offers = {}
         self.sources = {}
         self.offer_sources = {}
         self.license_conditions = license_conditions or {}
         self.license_checks = {}
+        self.required_capabilities = required_capabilities or {}
+        self.capability_sources = {}
+        self.guidance_source_ids = set()
 
     def ingest(self, name, result):
         """Commit only fully validated results; never partially admit broken data."""
@@ -100,6 +122,10 @@ class Evidence:
                 if not isinstance(passage.get("text"), str) or not passage["text"].strip():
                     raise ToolInputError("empty_knowledge_passage")
             self._sources(result["passages"], sources)
+            for passage in result["passages"]:
+                confirmed = passage.get("confirmed_capabilities")
+                if isinstance(confirmed, list):
+                    self.capability_sources[passage["source_id"]] = passage
         self.offers.update(offers)
         self.sources.update(sources)
         self.offer_sources.update(offer_sources)
@@ -129,6 +155,25 @@ class Evidence:
             raise ToolInputError("recommendation_requires_offers")
         if args["status"] == "recommendation" and any(self.license_checks[key] for key in offer_ids):
             raise ToolInputError("offer_license_conditions_not_confirmed")
+        if args["status"] == "recommendation" and self.required_capabilities:
+            for offer_id in offer_ids:
+                group = self.offers[offer_id]["group_id"]
+                confirmed = set()
+                for source_id in source_ids:
+                    passage = self.capability_sources.get(source_id)
+                    if not passage:
+                        continue
+                    ids = passage.get("offer_ids")
+                    groups = passage.get("group_ids")
+                    exact = isinstance(ids, list) and offer_id in ids
+                    all_editions = (passage.get("applies_to_all_group_editions") is True
+                                    and isinstance(groups, list) and group in groups)
+                    if exact or all_editions:
+                        confirmed.update(code for code in passage["confirmed_capabilities"] if isinstance(code, str))
+                if self.required_capabilities.keys() - confirmed:
+                    raise ToolInputError("offer_capabilities_not_confirmed")
+        if self.guidance_source_ids and self.guidance_source_ids.isdisjoint(source_ids):
+            raise ToolInputError("cite_procedural_guidance")
         if args["status"] == "answer" and not source_ids:
             raise ToolInputError("factual_answer_requires_sources")
         if MONEY.search(args["text"]) or URL.search(args["text"]):
@@ -138,6 +183,9 @@ class Evidence:
             if not any(change["evidence_quote"] in text for text in user_messages):
                 raise ToolInputError("requirement_requires_customer_quote")
             updated[change["field"]] = {"value": change["value"], "evidence_quote": change["evidence_quote"]}
+        for feature in PROTECTION_FEATURES:
+            updated.pop(feature, None)
+        updated.update(self.required_capabilities)
         offers = [deepcopy(self.offers[key]) for key in offer_ids]
         source_ids = list(dict.fromkeys(source_ids + [self.offer_sources[key] for key in offer_ids]))
         status, reason, text = args["status"], args["manager_reason"], args["text"]
@@ -145,8 +193,11 @@ class Evidence:
         uncertain_availability = any(offer["availability"] is not True for offer in offers)
         if unknown_price or uncertain_availability:
             status = "manager_required"
-            reason = "Цена или возможность покупки требуют уточнения у менеджера."
-            text += "\n\nДля этих вариантов нужно уточнить цену или возможность покупки у менеджера."
+            condition = ("цену и возможность поставки" if unknown_price and uncertain_availability else
+                         "цену" if unknown_price else "возможность поставки")
+            note = f"Для показанных позиций нужно уточнить у менеджера {condition}."
+            reason = f"{reason} {note}" if reason else note
+            text += f"\n\n{note}"
         if status == "manager_required" and not reason:
             raise ToolInputError("manager_reason_required")
         if status != "manager_required":

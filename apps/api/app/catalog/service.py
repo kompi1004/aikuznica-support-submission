@@ -58,11 +58,14 @@ class CatalogSearch:
             ), exact AS (
                 SELECT offer_id, group_id, group_name, name, category_path, url, description, availability, position,
                        offer_id = %(exact)s OR coalesce(lower(vendor_code) = %(exact)s, false) AS exact_offer,
-                       CASE WHEN group_id = %(exact)s THEN 110 ELSE 100 END AS score, true AS full_match
+                       CASE WHEN group_id = %(exact)s THEN 110
+                            WHEN offer_id = %(exact)s OR lower(vendor_code) = %(exact)s
+                                 OR lower(coalesce(group_name, name)) = %(exact)s THEN 100
+                            ELSE 90 END AS score, true AS full_match
                 FROM support_data.offers
                 WHERE snapshot_id = %(snapshot_id)s
                   AND (offer_id = %(exact)s OR group_id = %(exact)s OR lower(vendor_code) = %(exact)s
-                       OR lower(coalesce(group_name, name)) = %(exact)s)
+                       OR lower(coalesce(group_name, name)) = %(exact)s OR lower(vendor) = %(exact)s)
             """ + FILTERS + """
             ), text_matches AS (
                 SELECT offer_id, group_id, group_name, name, category_path, url, description, availability, position,

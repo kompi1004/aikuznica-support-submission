@@ -4,10 +4,11 @@ import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
 import json
+import re
 from time import perf_counter
 
 from ..catalog.licensing import customer_conditions, explicit_offer_id
-from .evidence import Evidence
+from .evidence import Evidence, requested_protection
 from .prompt import SYSTEM_PROMPT
 from .provider import ChatModel
 from .schemas import SCHEMAS, ToolInputError, tool_definitions, validate
@@ -47,6 +48,19 @@ def _matching_final_calls(calls):
     except (ValueError, RecursionError):
         return False
     return len(canonical) == 1
+
+
+def _procedural_query(users):
+    latest = users[-1].casefold().replace("ё", "е")
+    if any(text in latest for text in ("не помог", "уже пробовал", "дайте оператора", "переведите на оператора")):
+        return None
+    if (re.search(r"\b(?:где|как)\s+(?:скачать|найти|посмотреть|получить)\b", latest)
+            and re.search(r"\bключ(?:и|а|ей|у)?\b", latest) and "lk.softline.ru" in latest):
+        return "скачать ключи дистрибутивы", "lk", "keys"
+    context = " ".join(users[-2:]).casefold().replace("ё", "е")
+    if "google workspace" in latest and ("счет" in context or "оплат" in latest):
+        return "google workspace счет", "lk", "workspace"
+    return None
 
 
 class ConsultationEngine:
@@ -135,6 +149,31 @@ class ConsultationEngine:
                       "result_ids": self._result_ids(result),
                       "trigger": "explicit_offer_id", "latency_ms": round((perf_counter() - started) * 1000)})
 
+    async def _prefetch_guidance(self, messages, users, evidence, trace):
+        request = _procedural_query(users)
+        if not request:
+            return
+        query, service, kind = request
+        args = {"query": query, "group_ids": None, "service": service, "limit": 6}
+        entry = {"kind": "tool", "name": "search_knowledge", "trigger": "procedure", "arguments": json.dumps(args, ensure_ascii=False)}
+        try:
+            result = await self._read_evidence("search_knowledge", args, {}, evidence)
+        except Exception:
+            trace.append({**entry, "status": "tool_unavailable"})
+            return
+        trace.append({**entry, "status": "ok", "result_ids": self._result_ids(result)})
+        passages = [p for p in result["passages"] if (p.get("url") or "").split("#", 1)[0] ==
+                    ("https://docs.softline.com/ru-ru/lk/fulfillment" if kind == "keys" else
+                     "https://docs.softline.com/ru-ru/lk/invoices")]
+        if kind == "workspace":
+            passages = [p for p in passages if "google workspace" in p["text"].casefold()]
+        if not passages:
+            return
+        evidence.guidance_source_ids.update(p["source_id"] for p in passages)
+        current = json.loads(messages[-1]["content"])
+        current["procedural_guidance"] = passages
+        messages[-1]["content"] = json.dumps(current, ensure_ascii=False)
+
     async def _attach_product_options(self, result, evidence, trace):
         products = result["products"]
         if len(products) != 1 or not isinstance(products[0], dict):
@@ -159,8 +198,10 @@ class ConsultationEngine:
 
     async def _loop(self, messages, requirements, users, trace, usage):
         license_conditions = customer_conditions(users)
-        evidence, cache = Evidence(license_conditions=license_conditions), {}
+        evidence = Evidence(license_conditions=license_conditions, required_capabilities=requested_protection(users))
+        cache = {}
         await self._prefetch_offer(messages, users[-1], evidence, trace)
+        await self._prefetch_guidance(messages, users, evidence, trace)
         definitions = tool_definitions()
         finish_only = False
         for round_number in range(1, self.max_rounds + 1):
@@ -231,6 +272,11 @@ class ConsultationEngine:
                     if str(exc) == "offer_license_conditions_not_confirmed":
                         output["hint"] = ("Сверь license_issues. Предложи только подтверждённый вариант. "
                                           "Если подходящих данных нет, объясни расхождение или уточни условие.")
+                    if str(exc) == "offer_capabilities_not_confirmed":
+                        output["hint"] = ("Для рекомендованной редакции нужны источники по всем обязательным функциям. "
+                                          "Если их нет, уточни недостающее или покажи вариант с ограничением в clarify.")
+                    if str(exc) == "cite_procedural_guidance":
+                        output["hint"] = "Дай полезную инструкцию и укажи source_id из procedural_guidance."
                 except (ValueError, TypeError, KeyError, AttributeError):
                     # Fixed code only; never feed exceptions from a database/provider to the model.
                     output = {"ok": False, "error": "invalid_arguments_or_evidence",

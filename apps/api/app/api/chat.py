@@ -150,10 +150,19 @@ def manager_snapshot(history: ConversationHistory, request: ManagerRequest) -> d
     ids = list(dict.fromkeys(request.offer_ids))
     if any(offer_id not in offers for offer_id in ids):
         raise UnknownConversationOffer
+    customer_question = next((m.text for m in reversed(history.messages) if m.role == "user"), None)
+    latest_reply = next((m for m in reversed(history.messages) if m.role == "assistant"), None)
+    operator_question = latest_reply.manager_reason if latest_reply and latest_reply.status == "manager_required" else None
     return {
         **history.model_dump(mode="json"),
         "reason": request.reason,
         "offers": [offers[offer_id] for offer_id in ids],
+        "operator_brief": {
+            "known_requirements": {key: item["value"] for key, item in history.requirements.items()
+                                   if isinstance(item, dict) and isinstance(item.get("value"), str)},
+            "customer_question": customer_question,
+            "question_for_operator": operator_question or request.reason,
+        },
     }
 
 

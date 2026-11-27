@@ -119,6 +119,11 @@ class SearchDataTests(unittest.TestCase):
 
         self.run_async(check())
 
+    def test_search_by_exact_catalog_vendor_finds_product_groups(self):
+        result = self.run_async(self.catalog.search_products("МойОфис", limit=5))
+        self.assertTrue(result["products"])
+        self.assertTrue(any("мойофис" in product["name"].casefold() for product in result["products"]))
+
     def test_catalog_checks_mdaemon_update_period_before_ranking_offers(self):
         async def check():
             conditions = customer_conditions(["MDaemon с обновлениями на год", "На 10 пользователей"])
@@ -143,6 +148,28 @@ class SearchDataTests(unittest.TestCase):
             self.assertEqual(missing["passages"], [])
 
         self.run_async(check())
+
+    def test_knowledge_search_limits_same_article_and_keeps_specialized_services_out(self):
+        import psycopg
+        from psycopg.types.json import Jsonb
+
+        with psycopg.connect(DSN, autocommit=True) as connection:
+            rows = [(f"scope-test-{i}", "Store", f"https://example.org/page#{i}") for i in range(4)]
+            rows += [("scope-test-other", "Store", "https://example.org/other"),
+                     ("scope-test-vendor", "Softline Vendors", "https://example.org/vendor")]
+            try:
+                for key, service, url in rows:
+                    connection.execute("""INSERT INTO support_data.knowledge(source_id, service, group_ids, title, text, payload)
+                                           VALUES (%s, %s, '{}', 'zxscopeexample123', 'zxscopeexample123', %s)""",
+                                       (key, service, Jsonb({"source_id": key, "url": url, "service": service})))
+                public = self.run_async(self.knowledge.search_knowledge("zxscopeexample123", limit=5))["passages"]
+                self.assertEqual(sum(p["url"].split("#")[0] == "https://example.org/page" for p in public), 2)
+                self.assertIn("scope-test-other", {p["source_id"] for p in public})
+                self.assertNotIn("scope-test-vendor", {p["source_id"] for p in public})
+                explicit = self.run_async(self.knowledge.search_knowledge("zxscopeexample123", service="softline vendors"))
+                self.assertEqual([p["source_id"] for p in explicit["passages"]], ["scope-test-vendor"])
+            finally:
+                connection.execute("DELETE FROM support_data.knowledge WHERE source_id LIKE 'scope-test-%'")
 
     def test_agent_uses_real_catalog_tools(self):
         from apps.api.app.agent import ConsultationEngine, SearchTools
