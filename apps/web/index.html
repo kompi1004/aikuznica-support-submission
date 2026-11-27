@@ -4,7 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="Консультация по выбору программного обеспечения, вариантам лицензий и условиям покупки.">
-    <title>Помощник по ПО — Softline Store</title>
+    <title>Помощник по ПО — Софтлайн Решения</title>
+    <link rel="preload" href="./assets/fonts/Montserrat-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="stylesheet" href="./styles.css">
     <script src="./config.js" defer></script>
     <script type="module" src="./app.js"></script>
@@ -13,37 +14,28 @@
     <a class="skip-link" href="#message">Перейти к вопросу</a>
     <div class="workspace">
       <aside class="sidebar" aria-label="Консультация">
-        <a class="brand" href="./" aria-label="Softline Store, главная"><span class="brand-mark">s</span><span>softline<span class="brand-store">store</span></span></a>
-        <button class="new-chat" id="new-chat" type="button" aria-label="Новая консультация"><span class="new-chat-icon" aria-hidden="true">+</span><span class="desktop-label">Новая консультация</span><span class="mobile-label">Новый диалог</span></button>
-        <div class="sidebar-section">
-          <p class="eyebrow">Ваш помощник по ПО</p>
-          <h2>От задачи<br>к подходящей лицензии.</h2>
-          <p>Уточним условия, сравним варианты и покажем, на какие сведения опирается ответ.</p>
-        </div>
+        <a class="brand" href="./" aria-label="Софтлайн Решения, главная"><img class="brand-logo" src="./assets/brand/softline-solutions-sofl.png" width="2000" height="442" alt="Софтлайн Решения · SOFL"></a>
+        <div class="sidebar-actions"><button class="new-chat" id="new-chat" type="button" aria-label="Новая консультация"><span class="new-chat-icon" aria-hidden="true">+</span><span class="desktop-label">Новая консультация</span><span class="mobile-label">Новый диалог</span></button><button id="chat-history-toggle" class="chat-history-toggle" type="button" aria-label="Список чатов"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button></div>
+        <hr class="sidebar-divider">
+        <section class="chat-history" id="chat-history" aria-label="Ваши чаты"><ul id="conversation-list" class="conversation-list"></ul></section>
         <section class="requirements" id="requirements" hidden aria-labelledby="requirements-title">
           <h2 id="requirements-title">Условия подбора</h2>
           <dl id="requirements-list"></dl>
         </section>
-        <div class="sidebar-note"><span class="note-icon" aria-hidden="true">i</span><p>Если цена или условия не подтверждены, помощник сообщит об этом.</p></div>
         <a class="store-link" href="https://store.softline.ru/" target="_blank" rel="noopener noreferrer">Перейти в магазин</a>
       </aside>
       <main class="main">
         <header class="header">
-          <div><p class="header-kicker">Softline Store</p><h1>Консультация по ПО</h1></div>
-          <span class="header-label">Подбор и лицензирование</span>
+          <h1>ИИ помощник Softline Store</h1>
         </header>
         <div class="demo-banner" id="demo-banner" hidden><strong>Демонстрация · тестовые ответы</strong><span>Показан заранее подготовленный сценарий. Это не консультация живой модели.</span></div>
         <div class="conversation-scroll" id="conversation-scroll">
           <section class="welcome" id="welcome" aria-labelledby="welcome-title">
-            <span class="welcome-icon" aria-hidden="true">s</span>
-            <p class="eyebrow">Начнём с вашей задачи</p>
             <h2 id="welcome-title">Подберём программу.<br>Разберёмся с условиями.</h2>
-            <p class="welcome-description">Знаете название продукта или пока только описываете задачу? Поможем определить следующий шаг.</p>
             <div class="suggestions">
-              <button class="suggestion" data-prompt="Нужен MDaemon Messaging Server с обновлениями на год." type="button"><span class="suggestion-label">Знаю продукт</span><strong>Подобрать лицензию MDaemon</strong><span>Уточнить число пользователей и вариант покупки</span></button>
-              <button class="suggestion" data-prompt="Нужна программа для работы с PDF. Помогите понять, какие функции мне нужны." type="button"><span class="suggestion-label">Ищу решение</span><strong>Выбрать программу для PDF</strong><span>Разобраться в возможностях под мою задачу</span></button>
+              <button class="suggestion" data-prompt="Нужен MDaemon Messaging Server с обновлениями на год." type="button"><strong>Подобрать лицензию MDaemon</strong><span>Уточнить число пользователей и вариант покупки</span></button>
+              <button class="suggestion" data-prompt="Нужна программа для работы с PDF. Помогите понять, какие функции мне нужны." type="button"><strong>Выбрать программу для PDF</strong><span>Разобраться в возможностях под мою задачу</span></button>
             </div>
-            <p class="welcome-footnote">Начните с названия продукта или расскажите, что хотите сделать.</p>
           </section>
           <div class="messages" id="messages" role="log" aria-label="Сообщения консультации" aria-live="polite" aria-relevant="additions"></div>
           <section class="manager-panel" id="manager-confirmation" role="status" hidden></section>
@@ -61,6 +53,7 @@
         </div>
       </main>
     </div>
+    <dialog id="chat-history-dialog" class="chat-history-dialog" aria-labelledby="chat-history-title"><header><h2 id="chat-history-title">Ваши чаты</h2><button id="chat-history-close" class="text-button" type="button">Закрыть</button></header><button id="new-chat-from-history" class="secondary-button" type="button">Новая консультация</button><div id="chat-history-mobile-slot"></div></dialog>
     <dialog id="operator-dialog" class="operator-dialog" aria-labelledby="operator-dialog-title" aria-describedby="operator-dialog-description">
       <form id="operator-form">
         <p class="eyebrow">Заявка в очередь команды</p>

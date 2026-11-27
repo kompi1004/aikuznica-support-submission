@@ -1,18 +1,58 @@
 import { createApi } from "./lib/api.js";
-import { ChatSession } from "./lib/session.js";
+import { ChatWorkspace } from "./lib/chat-workspace.js";
 import { el, link, offerCard } from "./lib/view.js";
 import { createDemoApi } from "./lib/demo.js";
 
 const $ = id => document.getElementById(id);
+let session;
+let renderedChatId = null;
+let operatorMessageId = null;
 const demo = new URL(location.href).searchParams.get("demo") === "1";
 const config = window.SUPPORT_CONFIG || { apiBaseUrl: "" };
 const mode = demo ? "demo" : "api:" + (config.apiBaseUrl || location.origin);
 const memory = new Map();
-const store = {
-  getItem(key) { try { return (key === "pending" ? sessionStorage : localStorage).getItem(`softline-support:${mode}:${key}`); } catch { return memory.get(key) || null; } },
-  setItem(key, value) { memory.set(key, value); (key === "pending" ? sessionStorage : localStorage).setItem(`softline-support:${mode}:${key}`, value); },
-  removeItem(key) { memory.delete(key); (key === "pending" ? sessionStorage : localStorage).removeItem(`softline-support:${mode}:${key}`); },
-};
+function scopedStore(prefix, legacy = false) {
+  const storageFor = key => key === "pending" || key === "draft" || (demo && !legacy) ? sessionStorage : localStorage;
+  const fullKey = key => prefix + ":" + key;
+  return {
+    getItem(key) { const full = fullKey(key); if (memory.has(full)) return memory.get(full); try { return storageFor(key).getItem(full); } catch { return null; } },
+    setItem(key, value) { const full = fullKey(key); memory.set(full, value); storageFor(key).setItem(full, value); },
+    removeItem(key) { const full = fullKey(key); memory.set(full, null); storageFor(key).removeItem(full); },
+  };
+}
+const legacyStore = scopedStore(`softline-support:${mode}`, true);
+const indexStore = scopedStore(`softline-support:${mode}:workspace`);
+const sessionStore = id => scopedStore(`softline-support:${mode}:chat:${id}`);
+
+const mobileHistory = matchMedia("(max-width:760px)");
+function positionHistory() {
+  if (mobileHistory.matches) $("chat-history-mobile-slot").append($("chat-history"));
+  else {
+    if ($("chat-history-dialog").open) $("chat-history-dialog").close();
+    $("requirements").before($("chat-history"));
+  }
+}
+positionHistory();
+mobileHistory.addEventListener("change", positionHistory);
+
+function renderChatList() {
+  $("conversation-list").replaceChildren(...workspace.cards.map(chat => {
+    const li = el("li");
+    const button = el("button", "conversation-card");
+    button.type = "button"; button.dataset.chatId = chat.id; button.disabled = session.busy;
+    button.setAttribute("aria-pressed", String(chat.id === workspace.activeId));
+    button.append(el("strong", "conversation-card-title", chat.title), el("span", "conversation-card-preview", chat.preview || "Пока нет сообщений"));
+    const state = { busy: "Готовим ответ…", pending: "Ответ не подтверждён · можно повторить", saved: "Обращение сохранено", error: "История временно недоступна" }[chat.state];
+    if (state) button.append(el("span", "conversation-card-state" + (chat.state === "pending" ? " needs-attention" : ""), state));
+    button.addEventListener("click", async () => {
+      if (await workspace.activateChat(chat.id)) {
+        if ($("chat-history-dialog").open) $("chat-history-dialog").close();
+        $("message").focus();
+      }
+    });
+    li.append(button); return li;
+  }));
+}
 function savedRequestContent(saved) {
   return [
     el("p", "saved-request", `Запрос ${saved.manager_request_id} сохранён в очереди команды.`),
@@ -22,7 +62,7 @@ function savedRequestContent(saved) {
 
 function renderMessage(message, lastAssistant) {
   const article = el("article", "message " + (message.role === "user" ? "user" : "assistant"));
-  const avatar = el("span", "avatar", message.role === "user" ? "Вы" : "s");
+  const avatar = el("span", "avatar", message.role === "user" ? "Вы" : "ИИ");
   avatar.setAttribute("aria-hidden", "true");
   article.append(avatar);
   const content = el("div", "message-content");
@@ -63,6 +103,14 @@ function updateSend() {
 }
 
 function render() {
+  session = workspace.session;
+  if (renderedChatId !== workspace.activeId) {
+    renderedChatId = workspace.activeId;
+    $("message").value = workspace.getDraft();
+    operatorMessageId = null;
+    $("operator-reason").value = "";
+  }
+  renderChatList();
   $("welcome").hidden = session.messages.length > 0 || Boolean(session.conversationId) || session.busy;
   const lastAssistant = [...session.messages].reverse().find(message => message.role === "assistant");
   $("messages").replaceChildren(...session.messages.map(message => renderMessage(message, lastAssistant)));
@@ -79,6 +127,7 @@ function render() {
   $("edit-message").hidden = !session.error?.editable || session.pending?.kind !== "chat";
   $("message").disabled = session.busy || Boolean(session.pending);
   $("new-chat").disabled = session.busy;
+  $("new-chat-from-history").disabled = session.busy;
   const managerPending = session.pending?.kind === "manager";
   $("operator-reason").disabled = session.busy || managerPending;
   $("operator-submit").disabled = session.busy || Boolean(session.pending);
@@ -106,10 +155,11 @@ if (demo) {
 } else {
   api = createApi({ baseUrl: config.apiBaseUrl });
 }
-const session = new ChatSession({ api, store, onChange: render });
+const workspace = new ChatWorkspace({ api, indexStore, sessionStore, legacyStore, onChange: render });
+session = workspace.session;
 render();
-if (session.conversationId && !session.pending) session.restore();
-$("message").addEventListener("input", updateSend);
+workspace.restoreActive();
+$("message").addEventListener("input", () => { workspace.setDraft($("message").value); updateSend(); });
 $("message").addEventListener("keydown", event => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
@@ -121,24 +171,33 @@ $("chat-form").addEventListener("submit", event => {
   if (session.busy || session.pending || !$("message").value.trim()) return;
   const text = $("message").value;
   $("message").value = "";
-  session.submit(text).then(() => { if (!session.pending) $("message").focus(); });
+  workspace.setDraft("");
+  const active = session;
+  active.submit(text).then(() => { if (workspace.session === active && !active.pending) $("message").focus(); });
 });
 for (const button of document.querySelectorAll("[data-prompt]")) button.addEventListener("click", () => {
   if (session.busy || session.pending) return;
   $("message").value = button.dataset.prompt;
+  workspace.setDraft($("message").value);
   $("message").focus();
   updateSend();
 });
 $("retry").addEventListener("click", () => session.errorKind === "history" ? session.restore() : session.retry());
 $("edit-message").addEventListener("click", () => {
   const text = session.editPending();
-  if (text !== null) { $("message").value = text; $("message").focus(); updateSend(); }
+  if (text !== null) { $("message").value = text; workspace.setDraft(text); $("message").focus(); updateSend(); }
 });
-$("new-chat").addEventListener("click", () => {
-  if (session.newConversation()) { $("message").value = ""; $("message").focus(); updateSend(); }
-});
+function newChat() {
+  if (workspace.createChat()) {
+    if ($("chat-history-dialog").open) $("chat-history-dialog").close();
+    $("message").focus(); updateSend();
+  }
+}
+$("new-chat").addEventListener("click", newChat);
+$("new-chat-from-history").addEventListener("click", newChat);
+$("chat-history-toggle").addEventListener("click", () => $("chat-history-dialog").showModal());
+$("chat-history-close").addEventListener("click", () => $("chat-history-dialog").close());
 
-let operatorMessageId = null;
 function openOperator(reason = "", messageId = null) {
   operatorMessageId = messageId;
   $("operator-reason").value = session.pending?.kind === "manager" ? session.pending.body.reason : reason;
