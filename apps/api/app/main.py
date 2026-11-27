@@ -49,8 +49,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await client.close()
 
     app = FastAPI(title="Softline support", lifespan=lifespan)
+    # Internal routes are owned by the captain. This is configuration, not authorization:
+    # the route must compare Bearer credentials and refuse access when the token is absent.
+    app.state.internal_api_token = settings.internal_api_token
     if settings.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origins),
-                           allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+                           allow_methods=["GET", "POST"], allow_headers=["Content-Type", "Authorization"])
     app.include_router(create_chat_router(engine=engine, storage=storage, catalog_ready=catalog.catalog_ready))
     return app

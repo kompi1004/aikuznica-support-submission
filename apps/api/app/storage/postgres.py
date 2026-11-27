@@ -15,10 +15,19 @@ from psycopg.types.json import Jsonb
 from ..agent import AgentError
 from ..api.chat import (
     ChatResponse, ConversationHistory, ConversationNotFound, HistoryMessage,
-    RequestConflict, StoredTurn, TurnInProgress,
+    RequestConflict, StoredTurn, TurnInProgress, UnknownConversationOffer,
 )
 
 logger = logging.getLogger(__name__)
+
+
+try:
+    # PR #41 owns the HTTP port exception. Keep this storage branch usable on the
+    # earlier main as well, while ensuring the integrated route catches the same type.
+    from ..api.chat import ManagerRequestNotFound
+except ImportError:
+    class ManagerRequestNotFound(LookupError):
+        """The requested immutable queue record does not exist."""
 
 
 def lock_key(namespace, value):
@@ -137,13 +146,50 @@ class PostgresChatStorage:
                     if saved["original_input"] != original:
                         raise RequestConflict
                     return saved["manager_request_id"]
-                history = await self._history(connection, request.conversation_id, lock=True)
+                if request.conversation_id is None:
+                    if request.offer_ids:
+                        raise UnknownConversationOffer
+                    target = str(uuid4())
+                    history = ConversationHistory(conversation_id=target, messages=[], requirements={})
+                else:
+                    target = request.conversation_id
+                    history = await self._history(connection, target, lock=True)
                 snapshot = build_snapshot(history)
+                if not isinstance(snapshot, dict) or snapshot.get("conversation_id") != target:
+                    raise ValueError("snapshot must identify the saved conversation")
                 manager_id = str(uuid4())
+                if request.conversation_id is None:
+                    await connection.execute(
+                        "INSERT INTO support_chat.conversations (conversation_id) VALUES (%s)", (target,)
+                    )
                 await connection.execute(
                     "INSERT INTO support_chat.manager_requests "
                     "(manager_request_id, request_id, original_input, conversation_id, snapshot) "
                     "VALUES (%s, %s, %s, %s, %s)",
-                    (manager_id, request.request_id, Jsonb(original), request.conversation_id, Jsonb(snapshot)),
+                    (manager_id, request.request_id, Jsonb(original), target, Jsonb(snapshot)),
                 )
                 return manager_id
+
+    async def list_manager_requests(self, *, limit=100):
+        """Return newest saved request metadata; authorization belongs to the API caller."""
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be an integer from 1 to 100")
+        async with self.connect() as connection:
+            rows = await (await connection.execute(
+                "SELECT manager_request_id, conversation_id, original_input->>'reason' AS reason, status, created_at "
+                "FROM support_chat.manager_requests ORDER BY created_at DESC, manager_request_id DESC LIMIT %s",
+                (limit,),
+            )).fetchall()
+        return [{**row, "created_at": row["created_at"].isoformat()} for row in rows]
+
+    async def read_manager_request(self, manager_request_id):
+        """Return the original snapshot, never reconstruct it from the current conversation."""
+        async with self.connect() as connection:
+            row = await (await connection.execute(
+                "SELECT manager_request_id, conversation_id, original_input->>'reason' AS reason, "
+                "status, created_at, snapshot FROM support_chat.manager_requests WHERE manager_request_id = %s",
+                (manager_request_id,),
+            )).fetchone()
+        if row is None:
+            raise ManagerRequestNotFound
+        return {**row, "created_at": row["created_at"].isoformat()}
