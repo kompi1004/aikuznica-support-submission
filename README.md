@@ -6,7 +6,7 @@
 
 [Демо-видео, 1:02](https://github.com/kompi1004/aikuznica-support-submission/releases/download/submission-v1/aikuznica-demo.webm) · [Калькулятор стоимости запроса](https://github.com/kompi1004/aikuznica-support-submission/releases/download/submission-v1/economics.xlsx)
 
-Данные для входа передаются через поле «Запуск и поставка» формы сдачи. При первом открытии после простоя бесплатный Render может запускаться около минуты.
+Данные для входа передаются через поле «Запуск и поставка» формы сдачи. После простоя первое открытие стенда может занять **около минуты или дольше**: бесплатный Render запускает сервис по первому запросу. После загрузки чата время ответа зависит от поиска по каталогу и справке и от вызовов Gemma 4 через Cloudflare Workers AI. [О холодном запуске Render](https://render.com/docs/free#spinning-down-on-idle)
 
 ## Что можно проверить
 
@@ -39,6 +39,12 @@
 ## Стек
 
 Python, FastAPI, PostgreSQL, OpenAI SDK для совместимого API Cloudflare Workers AI, модель `@cf/google/gemma-4-26b-a4b-it`, HTML/CSS/JavaScript, Docker и Render. Состав облачной поставки описан в [render.yaml](render.yaml).
+
+## Развёртывание модели и стоимость
+
+Gemma 4 26B A4B доступна с открытыми весами под Apache 2.0. Из 26 млрд параметров около 4 млрд активны при обработке каждого токена. Модель можно развернуть в контуре заказчика и подключить к харнесу через совместимый API. Это уберёт сетевой вызов к Cloudflare. Скорость и требования к памяти зависят от оборудования, квантования, длины контекста и нагрузки. [Карточка модели Google](https://huggingface.co/google/gemma-4-26B-A4B-it) · [Характеристики Gemma 4](https://gemma.ai/models/gemma-4/)
+
+Стоимость облачного вызова Gemma 4 в Cloudflare Workers AI составляет **$0,10 за миллион входных токенов и $0,30 за миллион выходных**. Стоимость консультации зависит от общего количества токенов и вызовов модели. [Тарифы Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/platform/pricing/)
 
 ## Команда
 
