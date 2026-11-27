@@ -4,10 +4,11 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
+from hmac import compare_digest
 import logging
 from typing import Annotated, Literal, Protocol
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -67,7 +68,7 @@ class ConversationHistory(BaseModel):
 class ManagerRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    conversation_id: Identifier
+    conversation_id: Identifier | None
     request_id: Identifier
     reason: Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=2000)]
     offer_ids: list[Identifier] = Field(max_length=20)
@@ -75,7 +76,24 @@ class ManagerRequest(BaseModel):
 
 class SavedManagerRequest(BaseModel):
     manager_request_id: Identifier
+    conversation_id: Identifier
     status: Literal["saved"] = "saved"
+
+
+class ManagerRequestSummary(BaseModel):
+    manager_request_id: Identifier
+    conversation_id: Identifier
+    reason: str
+    status: Literal["saved"]
+    created_at: datetime
+
+
+class ManagerRequestDetail(ManagerRequestSummary):
+    snapshot: dict
+
+
+class ManagerRequestList(BaseModel):
+    requests: list[ManagerRequestSummary]
 
 
 class HealthResponse(BaseModel):
@@ -109,6 +127,10 @@ class UnknownConversationOffer(Exception):
     """A selected offer is absent from the stored conversation."""
 
 
+class ManagerRequestNotFound(Exception):
+    """The requested operator queue record does not exist."""
+
+
 class ChatStorage(Protocol):
     async def execute_turn(
         self, *, conversation_id: str | None, request_id: str, message: str, run: RunTurn
@@ -134,8 +156,17 @@ class ChatStorage(Protocol):
         Check request_id on the manager route before building the snapshot. An identical
         retry returns the saved ID even if the conversation has changed. A changed input
         raises RequestConflict. Read the committed history and insert the queue record
-        atomically. ConversationNotFound and snapshot validation failures save nothing.
+        atomically. For null conversation_id, create the empty conversation in the same
+        transaction. ConversationNotFound and snapshot validation failures save nothing.
         """
+        ...
+
+    async def read_manager_request(self, manager_request_id: str) -> dict:
+        """Return saved metadata and the original snapshot, or raise ManagerRequestNotFound."""
+        ...
+
+    async def list_manager_requests(self, limit: int = 100) -> list[dict]:
+        """Return recent metadata only, most recent first."""
         ...
 
 
@@ -187,6 +218,25 @@ class ChatRoute(APIRoute):
                 return error_response(422, "invalid_request", "Проверьте сообщение и параметры чата.", request_id)
 
         return handle_validation
+
+
+class OperatorRoute(ChatRoute):
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def handle_operator(request: Request):
+            expected = getattr(request.app.state, "internal_api_token", None)
+            scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+            if (not expected or scheme.lower() != "bearer" or not token
+                    or not compare_digest(token.encode("utf-8"), expected.encode("utf-8"))):
+                response = error_response(401, "unauthorized", "Требуется доступ оператора.", None)
+                response.headers["WWW-Authenticate"] = "Bearer"
+            else:
+                response = await handle(request)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        return handle_operator
 
 
 AGENT_ERRORS = {
@@ -268,12 +318,15 @@ def create_chat_router(
         try:
             def build_snapshot(history: ConversationHistory) -> dict:
                 history = ConversationHistory.model_validate(history)
-                if history.conversation_id != payload.conversation_id:
+                if payload.conversation_id is not None and history.conversation_id != payload.conversation_id:
                     raise ValueError("mismatched_conversation")
                 return manager_snapshot(history, payload)
 
             saved_id = await storage.save_manager_request(request=payload, build_snapshot=build_snapshot)
-            return SavedManagerRequest(manager_request_id=saved_id)
+            conversation_id = payload.conversation_id
+            if conversation_id is None:
+                conversation_id = (await storage.read_manager_request(saved_id))["conversation_id"]
+            return SavedManagerRequest(manager_request_id=saved_id, conversation_id=conversation_id)
         except ConversationNotFound:
             return error_response(404, "conversation_not_found", "Диалог не найден.", payload.request_id)
         except RequestConflict:
@@ -286,4 +339,30 @@ def create_chat_router(
             logger.error("Manager request error type=%s request_id=%r", type(exc).__name__, payload.request_id)
             return error_response(500, "internal_error", "Не удалось сохранить запрос.", payload.request_id)
 
+    operator = APIRouter(prefix="/internal", route_class=OperatorRoute)
+
+    @operator.get("/manager-requests", response_model=ManagerRequestList,
+                  responses={code: {"model": ChatError} for code in (401, 422, 500)})
+    async def list_manager_requests(limit: Annotated[int, Query(ge=1, le=100)] = 20):
+        try:
+            return ManagerRequestList(requests=await storage.list_manager_requests(limit=limit))
+        except Exception as exc:
+            logger.error("Manager queue read error type=%s", type(exc).__name__)
+            return error_response(500, "internal_error", "Не удалось загрузить очередь.", None)
+
+    @operator.get("/manager-requests/{manager_request_id}", response_model=ManagerRequestDetail,
+                  responses={code: {"model": ChatError} for code in (401, 404, 422, 500)})
+    async def read_manager_request(manager_request_id: Identifier):
+        try:
+            return ManagerRequestDetail.model_validate(await storage.read_manager_request(manager_request_id))
+        except ManagerRequestNotFound:
+            return error_response(404, "manager_request_not_found", "Заявка не найдена.", None)
+        except Exception as exc:
+            logger.error("Manager request read error type=%s", type(exc).__name__)
+            return error_response(500, "internal_error", "Не удалось загрузить заявку.", None)
+
+    operator.add_api_route("/conversations/{conversation_id}", read_conversation, methods=["GET"],
+                           response_model=ConversationHistory,
+                           responses={code: {"model": ChatError} for code in (401, 404, 422, 500)})
+    router.include_router(operator)
     return router

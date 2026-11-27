@@ -19,7 +19,8 @@ class ChatAPITests(unittest.IsolatedAsyncioTestCase):
         from fastapi import FastAPI
         from httpx import ASGITransport, AsyncClient
         from apps.api.app.api.chat import (
-            ConversationHistory, ConversationNotFound, RequestConflict, StoredTurn, create_chat_router,
+            ConversationHistory, ConversationNotFound, ManagerRequestNotFound, RequestConflict, StoredTurn,
+            create_chat_router,
         )
 
         class TestStorage:
@@ -66,10 +67,28 @@ class ChatAPITests(unittest.IsolatedAsyncioTestCase):
                     if earlier != original:
                         raise RequestConflict
                     return saved_id
-                snapshot = build_snapshot(await self.read_conversation(request.conversation_id))
+                target = request.conversation_id
+                if target is None:
+                    target = f"test-conversation-{len(self.conversations) + 1}"
+                    snapshot = build_snapshot(ConversationHistory(conversation_id=target, messages=[], requirements={}))
+                    self.conversations[target] = ([], {})
+                else:
+                    snapshot = build_snapshot(await self.read_conversation(target))
                 saved_id = f"queue-{len(self.manager_requests) + 1}"
                 self.manager_requests[request.request_id] = (original, saved_id, snapshot)
                 return saved_id
+
+            async def read_manager_request(self, manager_request_id):
+                for _, saved_id, snapshot in self.manager_requests.values():
+                    if saved_id == manager_request_id:
+                        return {"manager_request_id": saved_id, "conversation_id": snapshot["conversation_id"],
+                                "reason": snapshot["reason"], "status": "saved",
+                                "created_at": datetime.now(timezone.utc), "snapshot": snapshot}
+                raise ManagerRequestNotFound
+
+            async def list_manager_requests(self, limit=100):
+                recent = list(reversed(self.manager_requests.values()))[:limit]
+                return [await self.read_manager_request(saved_id) for _, saved_id, _ in recent]
 
         self.storage = TestStorage()
         self.model = ScriptedModel(
@@ -96,6 +115,9 @@ class ChatAPITests(unittest.IsolatedAsyncioTestCase):
         self.catalog_ready = AsyncMock(return_value=True)
         app = FastAPI()
         app.include_router(create_chat_router(engine=self.engine, storage=self.storage, catalog_ready=self.catalog_ready))
+        self.app = app
+        self.app.state.internal_api_token = "test-operator-token"
+        self.operator_auth = {"Authorization": "Bearer test-operator-token"}
         self.client = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
         self.addAsyncCleanup(self.client.aclose)
 
@@ -203,7 +225,8 @@ class ChatAPITests(unittest.IsolatedAsyncioTestCase):
                 "reason": "Уточнить условия покупки", "offer_ids": ["19575"]}
         first_saved = await self.client.post("/api/v1/manager-requests", json=body)
         self.assertEqual(first_saved.status_code, 200, first_saved.text)
-        self.assertEqual(first_saved.json(), {"manager_request_id": "queue-1", "status": "saved"})
+        self.assertEqual(first_saved.json(), {"manager_request_id": "queue-1", "conversation_id": conversation_id,
+                                              "status": "saved"})
         snapshot = self.storage.manager_requests["queue-request"][2]
         self.assertEqual(snapshot["offers"][0]["price"], "61698")
         self.assertEqual(snapshot["requirements"]["users"]["value"], "10")
@@ -212,11 +235,67 @@ class ChatAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot["operator_brief"]["customer_question"], "10 пользователей")
         self.assertEqual(snapshot["operator_brief"]["question_for_operator"], "Уточнить условия покупки")
         self.storage.conversations[conversation_id] = ([], {})
+        detail = await self.client.get("/api/v1/internal/manager-requests/queue-1", headers=self.operator_auth)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["snapshot"], snapshot)
+        history = await self.client.get(f"/api/v1/internal/conversations/{conversation_id}",
+                                        headers=self.operator_auth)
+        self.assertEqual(history.json()["messages"], [])
         replay = await self.client.post("/api/v1/manager-requests", json=body)
         self.assertEqual(replay.json(), first_saved.json())
         conflict = await self.client.post("/api/v1/manager-requests", json={**body, "reason": "Другая причина"})
         self.assertEqual(conflict.status_code, 409)
         self.assertEqual(len(self.storage.manager_requests), 1)
+
+    async def test_direct_operator_request_replays_original_null_and_never_calls_model(self):
+        body = {"conversation_id": None, "request_id": "direct", "reason": "Условия тендера", "offer_ids": []}
+        first = await self.client.post("/api/v1/manager-requests", json=body)
+        self.assertEqual(first.status_code, 200, first.text)
+        saved = first.json()
+        replay = await self.client.post("/api/v1/manager-requests", json=body)
+        self.assertEqual(replay.json(), saved)
+        conflict = await self.client.post("/api/v1/manager-requests",
+                                          json={**body, "conversation_id": saved["conversation_id"]})
+        self.assertEqual(conflict.status_code, 409)
+        rejected = await self.client.post("/api/v1/manager-requests",
+                                          json={**body, "request_id": "bad", "offer_ids": ["19575"]})
+        self.assertEqual(rejected.status_code, 422)
+        self.assertEqual(rejected.json()["code"], "unknown_offer")
+        self.assertEqual(len(self.storage.conversations), 1)
+        self.assertEqual(len(self.storage.manager_requests), 1)
+        self.assertEqual(self.model.messages, [])
+
+        listing = await self.client.get("/api/v1/internal/manager-requests?limit=1", headers=self.operator_auth)
+        self.assertEqual(listing.status_code, 200, listing.text)
+        self.assertEqual(listing.headers["cache-control"], "no-store")
+        summary, = listing.json()["requests"]
+        self.assertEqual(summary["manager_request_id"], saved["manager_request_id"])
+        self.assertEqual(summary["conversation_id"], saved["conversation_id"])
+        self.assertNotIn("snapshot", summary)
+        detail = await self.client.get(f"/api/v1/internal/manager-requests/{saved['manager_request_id']}",
+                                       headers=self.operator_auth)
+        self.assertEqual(detail.headers["cache-control"], "no-store")
+        self.assertEqual(detail.json()["snapshot"]["messages"], [])
+        self.assertEqual(detail.json()["snapshot"]["operator_brief"]["question_for_operator"], body["reason"])
+
+    async def test_operator_routes_require_configured_token_and_never_cache_responses(self):
+        queue = "/api/v1/internal/manager-requests"
+        for path in (queue + "?limit=0", queue + "/missing", "/api/v1/internal/conversations/missing"):
+            for headers in ({}, {"Authorization": "Bearer wrong"}):
+                response = await self.client.get(path, headers=headers)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(response.headers["www-authenticate"], "Bearer")
+                self.assertEqual(response.headers["cache-control"], "no-store")
+        missing = await self.client.get(queue + "/missing", headers=self.operator_auth)
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.json()["code"], "manager_request_not_found")
+        self.assertEqual(missing.headers["cache-control"], "no-store")
+        invalid = await self.client.get(queue + "?limit=101", headers=self.operator_auth)
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(invalid.headers["cache-control"], "no-store")
+        self.app.state.internal_api_token = None
+        disabled = await self.client.get(queue, headers=self.operator_auth)
+        self.assertEqual(disabled.status_code, 401)
 
     async def test_manager_rejects_injected_offer_and_accepts_empty_selection(self):
         first = (await self.post("Нужен MDaemon")).json()
