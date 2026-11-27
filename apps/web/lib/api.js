@@ -28,6 +28,7 @@ function publicError(status, body) {
     turn_in_progress: ["В этом диалоге ещё готовится ответ. Повторите тот же запрос немного позже.", true, false],
     conversation_not_found: ["Этот диалог больше недоступен. Начните новую консультацию.", false, false],
     invalid_request: ["Проверьте сообщение: оно не должно быть пустым или длиннее 12 000 символов.", false, true],
+    unknown_offer: ["Предложения в заявке не удалось подтвердить. Обновите историю и создайте новую заявку.", false, false],
   }[code];
   if (known) return new ApiError(code, known[0], { status, retryable: known[1], editable: known[2] });
   return new ApiError(code, status >= 500 ? "Сервис временно недоступен. Ответ на последнее сообщение не подтверждён." : "Не удалось выполнить запрос. Попробуйте позже или начните новую консультацию.", { status, retryable: status >= 500 });
@@ -75,7 +76,8 @@ export function createApi({ baseUrl = "", fetchImpl = globalThis.fetch, timeoutM
     },
     async saveManagerRequest(body) {
       const result = await call("/api/v1/manager-requests", { body });
-      if (!object(result) || result.status !== "saved" || !id(result.manager_request_id)) {
+      if (!object(result) || result.status !== "saved" || !id(result.manager_request_id) || !id(result.conversation_id) ||
+          (body.conversation_id && body.conversation_id !== result.conversation_id)) {
         throw new ApiError("invalid_response", "Сохранение запроса не подтверждено. Повторите тот же запрос.", { retryable: true });
       }
       return result;

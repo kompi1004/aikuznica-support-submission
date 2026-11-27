@@ -72,11 +72,13 @@ export function createDemoApi({ offers, storage, makeId = () => crypto.randomUUI
     },
     async saveManagerRequest(body) {
       await delay();
-      if (!db.conversations[body.conversation_id]) throw new ApiError("conversation_not_found", "Тестовый диалог не найден.");
       const cached = db.managerResponses[body.request_id];
       if (cached && cached.body !== JSON.stringify(body)) throw new ApiError("request_conflict", "Содержание тестового запроса изменилось.");
       if (cached) return cached.reply;
-      const reply = { status: "saved", manager_request_id: "demo-request-" + makeId() };
+      if (body.conversation_id && !db.conversations[body.conversation_id]) throw new ApiError("conversation_not_found", "Тестовый диалог не найден.");
+      const conversationId = body.conversation_id || "demo-" + makeId();
+      db.conversations[conversationId] ||= { messages: [], requirements: {} };
+      const reply = { status: "saved", manager_request_id: "demo-request-" + makeId(), conversation_id: conversationId };
       db.managerResponses[body.request_id] = { body: JSON.stringify(body), reply };
       save();
       return reply;

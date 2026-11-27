@@ -11,7 +11,8 @@ function validPending(value) {
   if (value.kind === "chat") return (value.body.conversation_id === null || isId(value.body.conversation_id)) &&
     typeof value.body.message === "string" && value.body.message.trim() && value.body.message.length <= 12000 &&
     Object.keys(value.body).every(key => ["conversation_id", "message", "request_id"].includes(key));
-  return isId(value.body.conversation_id) && typeof value.body.reason === "string" &&
+  return (value.body.conversation_id === null || isId(value.body.conversation_id)) && typeof value.body.reason === "string" &&
+    value.body.reason.trim().length > 0 && value.body.reason.length <= 2000 &&
     Array.isArray(value.body.offer_ids) && value.body.offer_ids.every(isId) &&
     Object.keys(value.body).every(key => ["conversation_id", "reason", "offer_ids", "request_id"].includes(key));
 }
@@ -76,9 +77,12 @@ export class ChatSession {
         this.remember("conversation", this.conversationId);
       } else {
         const result = await this.api.saveManagerRequest(pending.body);
-        if (!isId(result.manager_request_id) || result.status !== "saved") {
+        if (!isId(result.manager_request_id) || !isId(result.conversation_id) || result.status !== "saved" ||
+            (pending.body.conversation_id && result.conversation_id !== pending.body.conversation_id)) {
           throw new ApiError("invalid_response", "Сохранение запроса не подтверждено.", { retryable: true });
         }
+        this.conversationId = result.conversation_id;
+        this.remember("conversation", this.conversationId);
         this.managerSaved = { ...result, conversationId: this.conversationId, messageId: pending.messageId };
         this.messages = this.messages.map(message => message.message_id === pending.messageId ? { ...message, manager_saved: result } : message);
         this.remember("managerSaved", this.managerSaved);
@@ -129,15 +133,22 @@ export class ChatSession {
     if (this.busy || this.pending || !this.conversationId) return;
     const last = [...this.messages].reverse().find(message => message.role === "assistant");
     if (!last || last.status !== "manager_required" || this.managerSaved?.messageId === last.message_id) return;
+    await this.requestOperator(last.manager_reason || "Уточнение цены и условий покупки", { messageId: last.message_id });
+  }
+
+  async requestOperator(reason, { messageId = null } = {}) {
+    if (this.busy || this.pending || typeof reason !== "string" || !reason.trim() || reason.length > 2000) return false;
+    const last = [...this.messages].reverse().find(message => message.role === "assistant");
     const body = {
       conversation_id: this.conversationId,
-      reason: last.manager_reason || "Уточнение цены и условий покупки",
-      offer_ids: [...new Set((last.offers || []).map(offer => offer.offer_id).filter(isId))],
+      reason: reason.trim(),
+      offer_ids: [...new Set((last?.offers || []).map(offer => offer.offer_id).filter(isId))],
       request_id: this.makeId(),
     };
-    this.pending = { kind: "manager", body: Object.freeze(body), messageId: last.message_id };
+    this.pending = { kind: "manager", body: Object.freeze(body), messageId };
     this.remember("pending", this.pending);
     await this.sendPending();
+    return true;
   }
 
   newConversation() {
