@@ -10,6 +10,17 @@
   --line:#e4e8ee;
   --white:#fff
 }
+.operator-action { display:flex; justify-content:flex-end; margin:0 0 8px; }
+.operator-action .text-button { padding:4px 0; font-size:14px; }
+.operator-dialog { width:min(560px,calc(100vw - 28px)); max-height:calc(100dvh - 32px); overflow:auto; padding:30px; border:1px solid var(--line); border-radius:18px; color:inherit; box-shadow:0 24px 90px #17233630; }
+.operator-dialog::backdrop { background:#19233166; }
+.operator-dialog h2 { margin:10px 0 16px; font-size:25px; }
+.operator-dialog p { line-height:1.65; }
+.operator-dialog label { display:block; font-weight:600; margin:22px 0 9px; }
+.operator-dialog textarea { width:100%; padding:12px; border:1px solid #b8c3d0; border-radius:9px; resize:vertical; min-height:110px; max-height:300px; }
+.dialog-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-top:20px; }
+.form-error { color:#a0202d; }
+@media(max-width:600px) { .operator-dialog { padding:22px; } .dialog-actions { align-items:stretch; flex-direction:column; } }
 * {
   box-sizing:border-box
 }

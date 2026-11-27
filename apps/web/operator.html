@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta name="robots" content="noindex,nofollow">
+    <title>Очередь заявок — команда поддержки</title>
+    <link rel="stylesheet" href="./styles.css">
+    <link rel="stylesheet" href="./operator.css">
+    <script src="./config.js" defer></script>
+    <script type="module" src="./operator.js"></script>
+  </head>
+  <body class="operator-page">
+    <header class="operator-header"><div><p class="eyebrow">Команда поддержки</p><h1>Очередь заявок</h1></div><nav aria-label="Навигация"><a href="./">Открыть чат</a><button id="sign-out" class="secondary-button" type="button" hidden>Выйти</button></nav></header>
+    <main class="operator-main">
+      <section class="operator-login" id="login-panel" aria-labelledby="login-title">
+        <span class="welcome-icon" aria-hidden="true">s</span>
+        <h2 id="login-title">Вход для оператора</h2>
+        <p>Введите ключ доступа, выданный командой. После выхода или перезагрузки страницы его нужно ввести снова.</p>
+        <form id="login-form"><label for="operator-key">Ключ доступа</label><input id="operator-key" type="password" autocomplete="off" maxlength="4096" required><button id="sign-in" class="manager-button" type="submit">Открыть очередь</button></form>
+      </section>
+      <div class="operator-error" id="operator-error" role="alert" hidden></div>
+      <p id="operator-loading" role="status" hidden>Загружаем очередь…</p>
+      <section id="queue-panel" hidden aria-label="Работа с заявками">
+        <div class="queue-toolbar"><div><h2>Сохранённые заявки</h2><p id="queue-count"></p></div><button id="refresh-queue" class="secondary-button" type="button">Обновить</button></div>
+        <form id="find-form" class="find-request"><label for="request-number">Номер заявки</label><div><input id="request-number" type="text" maxlength="128" required placeholder="Найти заявку по номеру"><button id="find-request" class="secondary-button" type="submit">Найти</button></div></form>
+        <div class="queue-layout"><section class="queue-list" aria-label="Последние заявки"><p id="queue-empty" hidden>Сохранённых заявок пока нет.</p><ul id="request-list"></ul></section><section id="request-detail" class="request-detail" aria-live="polite"><p class="detail-placeholder">Выберите заявку, чтобы увидеть причину обращения и контекст на момент её отправки.</p></section></div>
+      </section>
+    </main>
+  </body>
+</html>

@@ -1,6 +1,6 @@
 import { createApi } from "./lib/api.js";
 import { ChatSession } from "./lib/session.js";
-import { availabilityLabel, knownParams, priceLabel, safeUrl } from "./lib/presentation.js";
+import { el, link, offerCard } from "./lib/view.js";
 import { createDemoApi } from "./lib/demo.js";
 
 const $ = id => document.getElementById(id);
@@ -13,42 +13,6 @@ const store = {
   setItem(key, value) { memory.set(key, value); (key === "pending" ? sessionStorage : localStorage).setItem(`softline-support:${mode}:${key}`, value); },
   removeItem(key) { memory.delete(key); (key === "pending" ? sessionStorage : localStorage).removeItem(`softline-support:${mode}:${key}`); },
 };
-const el = (tag, className, text) => {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-};
-const link = (className, text, value) => {
-  const url = safeUrl(value);
-  const node = el(url ? "a" : "span", className, text);
-  if (url) { node.href = url; node.target = "_blank"; node.rel = "noopener noreferrer"; }
-  return node;
-};
-
-function offerCard(offer) {
-  const card = el("section", "offer");
-  card.dataset.offerId = String(offer.offer_id || "");
-  if (typeof offer.vendor === "string") card.append(el("p", "offer-vendor", offer.vendor));
-  card.append(el("h3", "", typeof offer.name === "string" ? offer.name : "Вариант покупки"));
-  const params = knownParams(offer.params).filter(([key]) => ["К-во пользователей до", "Срок действия", "Тип лицензии", "Тип организации"].includes(key)).slice(0, 4);
-  if (params.length) {
-    const list = el("dl", "offer-params");
-    for (const [key, value] of params) {
-      const pair = el("div");
-      pair.append(el("dt", "", key === "К-во пользователей до" ? "Пользователи" : key), el("dd", "", String(value)));
-      list.append(pair);
-    }
-    card.append(list);
-  }
-  const price = priceLabel(offer);
-  card.append(el("p", "offer-price" + (price.known ? "" : " price-unknown"), price.text));
-  card.append(el("p", "availability", availabilityLabel(offer.availability)));
-  if (safeUrl(offer.url)) card.append(link("offer-link", "Посмотреть в магазине", offer.url));
-  if (typeof offer.catalog_snapshot === "string") card.append(el("p", "catalog-date", "Снимок каталога: " + offer.catalog_snapshot));
-  return card;
-}
-
 function savedRequestContent(saved) {
   return [
     el("p", "saved-request", `Запрос ${saved.manager_request_id} сохранён в очереди команды.`),
@@ -82,10 +46,10 @@ function renderMessage(message, lastAssistant) {
       panel.append(...savedRequestContent(saved));
     } else {
       panel.append(el("p", "", "Можно сохранить запрос с историей диалога для уточнения условий. Он останется в очереди команды."));
-      const button = el("button", "manager-button", "Сохранить запрос специалисту");
+      const button = el("button", "manager-button", "Обратиться к оператору");
       button.type = "button";
       button.disabled = session.busy || Boolean(session.pending) || message !== lastAssistant;
-      button.addEventListener("click", () => session.requestManager());
+      button.addEventListener("click", () => openOperator(message.manager_reason || "", message.message_id));
       panel.append(button);
     }
     content.append(panel);
@@ -115,6 +79,13 @@ function render() {
   $("edit-message").hidden = !session.error?.editable || session.pending?.kind !== "chat";
   $("message").disabled = session.busy || Boolean(session.pending);
   $("new-chat").disabled = session.busy;
+  const managerPending = session.pending?.kind === "manager";
+  $("operator-reason").disabled = session.busy || managerPending;
+  $("operator-submit").disabled = session.busy || Boolean(session.pending);
+  $("operator-form-retry").hidden = !managerPending || !session.error?.retryable;
+  $("operator-form-retry").disabled = session.busy;
+  $("operator-form-error").hidden = session.errorKind !== "manager" || !session.error;
+  $("operator-form-error").textContent = session.errorKind === "manager" ? session.error?.message || "" : "";
   const entries = Object.entries(session.requirements || {}).filter(([, item]) => item && item.value != null);
   $("requirements").hidden = !entries.length;
   $("requirements-list").replaceChildren(...entries.flatMap(([key, item]) => [el("dt", "", { product: "Продукт", users: "Количество", updates: "Обновления" }[key] || key), el("dd", "", String(item.value))]));
@@ -165,4 +136,23 @@ $("edit-message").addEventListener("click", () => {
 });
 $("new-chat").addEventListener("click", () => {
   if (session.newConversation()) { $("message").value = ""; $("message").focus(); updateSend(); }
+});
+
+let operatorMessageId = null;
+function openOperator(reason = "", messageId = null) {
+  operatorMessageId = messageId;
+  $("operator-reason").value = session.pending?.kind === "manager" ? session.pending.body.reason : reason;
+  render();
+  $("operator-dialog").showModal();
+}
+$("contact-operator").addEventListener("click", () => openOperator());
+$("operator-cancel").addEventListener("click", () => $("operator-dialog").close());
+$("operator-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const sent = await session.requestOperator($("operator-reason").value, { messageId: operatorMessageId });
+  if (sent && !session.pending) $("operator-dialog").close();
+});
+$("operator-form-retry").addEventListener("click", async () => {
+  await session.retry();
+  if (!session.pending) $("operator-dialog").close();
 });

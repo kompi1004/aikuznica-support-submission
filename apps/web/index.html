@@ -51,6 +51,7 @@
           <section class="error-panel" id="error-panel" role="alert" hidden><p id="error-message"></p><div class="error-actions"><button id="retry" class="secondary-button" type="button">Повторить запрос</button><button id="edit-message" class="text-button" type="button" hidden>Изменить сообщение</button></div></section>
         </div>
         <div class="composer-area">
+          <div class="operator-action"><button id="contact-operator" class="text-button" type="button">Обратиться к оператору</button></div>
           <form id="chat-form" class="composer">
             <label class="sr-only" for="message">Ваш вопрос</label>
             <textarea id="message" name="message" rows="2" maxlength="12000" placeholder="Например: нужна почта для 10 сотрудников…" required></textarea>
@@ -60,5 +61,16 @@
         </div>
       </main>
     </div>
+    <dialog id="operator-dialog" class="operator-dialog" aria-labelledby="operator-dialog-title" aria-describedby="operator-dialog-description">
+      <form id="operator-form">
+        <p class="eyebrow">Заявка в очередь команды</p>
+        <h2 id="operator-dialog-title">Обратиться к оператору</h2>
+        <p id="operator-dialog-description">Оператор поможет с тендером, отсрочкой, специальными документами, индивидуальной скидкой или уточнением цены и поставки. Также можно обратиться, если ответ в чате не помог</p>
+        <label for="operator-reason">Причина обращения</label>
+        <textarea id="operator-reason" name="reason" rows="4" maxlength="2000" required placeholder="Опишите, с чем нужна помощь"></textarea>
+        <p class="form-error" id="operator-form-error" role="alert" hidden></p>
+        <div class="dialog-actions"><button id="operator-submit" class="manager-button" type="submit">Отправить заявку</button><button id="operator-form-retry" class="secondary-button" type="button" hidden>Повторить заявку</button><button id="operator-cancel" class="text-button" type="button">Вернуться в чат</button></div>
+      </form>
+    </dialog>
   </body>
 </html>

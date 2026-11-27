@@ -95,7 +95,7 @@ test("manager status is saved only on a confirmed saved response and deduplicate
   const bodies = [];
   const api = {
     sendChat: async () => reply({ status: "manager_required", manager_reason: "Unknown price", offers: [{ offer_id: "424574", price: null }] }),
-    saveManagerRequest: async body => { bodies.push({ ...body }); return { status: "saved", manager_request_id: "request-saved" }; },
+    saveManagerRequest: async body => { bodies.push({ ...body }); return { status: "saved", manager_request_id: "request-saved", conversation_id: "conversation-1" }; },
   };
   const session = new ChatSession({ api, store: memory(), makeId: ids() });
   await session.submit("Angie price");
@@ -112,7 +112,7 @@ test("manager retry preserves its body and does not treat another status as save
   const bodies = [];
   const api = {
     sendChat: async () => reply({ status: "manager_required" }),
-    saveManagerRequest: async body => { bodies.push(JSON.stringify(body)); return ++count === 1 ? { status: "queued", manager_request_id: "x" } : { status: "saved", manager_request_id: "x" }; },
+    saveManagerRequest: async body => { bodies.push(JSON.stringify(body)); return ++count === 1 ? { status: "queued", manager_request_id: "x" } : { status: "saved", manager_request_id: "x", conversation_id: "conversation-1" }; },
   };
   const session = new ChatSession({ api, store: memory(), makeId: ids() });
   await session.submit("price");
@@ -131,7 +131,7 @@ test("an unconfirmed manager request survives reload and confirms the same saved
     saveManagerRequest: async body => {
       bodies.push(JSON.stringify(body));
       if (bodies.length === 1) throw new ApiError("network_error", "No confirmation", { retryable: true });
-      return { status: "saved", manager_request_id: "saved-on-server" };
+      return { status: "saved", manager_request_id: "saved-on-server", conversation_id: "conversation-1" };
     },
   };
   const original = new ChatSession({ api, store, makeId: ids() });

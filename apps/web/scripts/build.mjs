@@ -10,7 +10,7 @@ if (apiBaseUrl) {
   if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("Public API URL must not contain credentials, query or fragment");
 }
 await mkdir(output, { recursive: true });
-for (const file of ["index.html", "styles.css", "app.js", "lib", "fixtures"]) await cp(join(root, file), join(output, file), { recursive: true });
+for (const file of ["index.html", "styles.css", "app.js", "operator.html", "operator.css", "operator.js", "lib", "fixtures"]) await cp(join(root, file), join(output, file), { recursive: true });
 await writeFile(join(output, "config.js"), `window.SUPPORT_CONFIG = Object.freeze(${JSON.stringify({ apiBaseUrl })});\n`, "utf8");
 const html = await readFile(join(output, "index.html"), "utf8");
 if (!html.includes('src="./app.js"')) throw new Error("Missing application entry point");
