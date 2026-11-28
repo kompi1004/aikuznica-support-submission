@@ -2,7 +2,7 @@
 
 Конкурсный прототип «ИИкузницы» для трека «Клиентские сценарии», задача «ИИ-агент поддержки».
 
-[Открыть чат](https://aikuznica-support-demo.onrender.com/) · [Кабинет оператора](https://aikuznica-support-demo.onrender.com/operator.html) · [Контракт API](docs/CONTRACTS.md)
+[Открыть чат](https://aikuznica-support-demo.onrender.com/) · [Кабинет оператора](https://aikuznica-support-demo.onrender.com/operator.html) · [Контракт API](docs/CONTRACTS.md) · [Как мы разрабатывали решение](docs/DEVELOPMENT.md)
 
 [Демо-видео, 1:02](https://github.com/kompi1004/aikuznica-support-submission/releases/download/submission-v1/aikuznica-demo.webm) · [Калькулятор стоимости запроса](https://github.com/kompi1004/aikuznica-support-submission/releases/download/submission-v1/economics.xlsx)
 
