@@ -29,7 +29,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         open=False, timeout=10,
     )
     storage = PostgresChatStorage(settings.data_dsn)
-    client = (AsyncOpenAI(api_key=settings.api_key, base_url=settings.base_url, max_retries=0, timeout=45)
+    headers = ({"cf-aig-gateway-id": settings.cloudflare_gateway_id}
+               if settings.cloudflare_gateway_id else None)
+    client = (AsyncOpenAI(api_key=settings.api_key, base_url=settings.base_url, max_retries=0,
+                          timeout=45, default_headers=headers)
               if settings.api_key else None)
     catalog, knowledge = CatalogSearch(pool.connection), KnowledgeSearch(pool.connection)
     engine = ConsultationEngine(

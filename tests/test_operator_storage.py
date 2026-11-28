@@ -98,6 +98,19 @@ class OperatorStorageTests(unittest.IsolatedAsyncioTestCase):
 
 
 class OperatorConfigurationTests(unittest.IsolatedAsyncioTestCase):
+    def test_optional_cloudflare_gateway_header_is_passed_to_sdk(self):
+        from apps.api.app.main import create_app
+        from apps.api.app.settings import Settings
+        with patch.dict(os.environ, {
+            "SUPPORT_DATA_DSN": "postgresql://unused/test",
+            "SUPPORT_LLM_MODEL": "@cf/google/gemma-4-26b-a4b-it",
+            "SUPPORT_LLM_API_KEY": "test-key",
+            "SUPPORT_LLM_BASE_URL": "https://example.org/ai/v1",
+            "SUPPORT_LLM_CLOUDFLARE_GATEWAY_ID": "default",
+        }), patch("apps.api.app.main.AsyncOpenAI") as client:
+            create_app(Settings.from_env())
+        self.assertEqual(client.call_args.kwargs["default_headers"], {"cf-aig-gateway-id": "default"})
+
     async def test_separate_secret_is_private_and_authorization_preflight_allowed(self):
         from httpx import ASGITransport, AsyncClient
         from apps.api.app.main import create_app
