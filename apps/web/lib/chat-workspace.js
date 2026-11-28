@@ -27,7 +27,8 @@ export class ChatWorkspace {
       legacySeen ||= legacy;
       this.chats.push({ id: item.id, legacy, title: compact(item.title, 80) || "Новая консультация", preview: compact(item.preview, 120),
         createdAt: typeof item.createdAt === "string" && Number.isFinite(Date.parse(item.createdAt)) ? item.createdAt : now(),
-        state: item.state === "busy" ? "pending" : ["pending", "saved", "error"].includes(item.state) ? item.state : "ready" });
+        state: item.state === "busy" ? "pending" : ["pending", "saved", "error"].includes(item.state) ? item.state : "ready",
+        mode: item.mode === "operator" ? "operator" : "bot" });
     }
     if (!this.chats.length) this.chats.push(this.newCard(true));
     this.activeId = this.chats.some(row => row.id === saved?.activeId) ? saved.activeId : this.chats[0].id;
@@ -46,7 +47,7 @@ export class ChatWorkspace {
       const row = this.chats.find(item => item.id === id);
       if (!row) return null;
       this.sessions.set(id, new ChatSession({ api: this.api, store: this.storeFor(row), makeId: this.makeId,
-        onChange: session => { this.sync(id, session); this.persist(); this.onChange(this); } }));
+        onChange: (session, options) => { this.sync(id, session); this.persist(); this.onChange(this, id, options); } }));
     }
     return this.sessions.get(id);
   }
@@ -67,6 +68,7 @@ export class ChatWorkspace {
     const last = session.messages.at(-1);
     if (last) row.preview = compact(last.text, 120);
     row.state = session.busy ? "busy" : session.pending ? "pending" : session.error ? "error" : session.managerSaved?.status === "saved" ? "saved" : "ready";
+    row.mode = session.mode;
   }
 
   persist() {
@@ -75,7 +77,6 @@ export class ChatWorkspace {
   }
 
   createChat() {
-    if (this.session.busy) return null;
     const row = this.newCard();
     this.chats.unshift(row);
     this.activeId = row.id;
@@ -85,13 +86,14 @@ export class ChatWorkspace {
   }
 
   async activateChat(id) {
-    if (this.session.busy || !this.chats.some(row => row.id === id)) return false;
+    if (!this.chats.some(row => row.id === id)) return false;
     if (id === this.activeId) return true;
     this.activeId = id;
-    this.sync(id, this.session);
+    const active = this.session;
+    this.sync(id, active);
     this.persist(); this.onChange(this);
-    if (this.session.conversationId && !this.session.pending) await this.session.restore();
-    return true;
+    if (active.conversationId && !active.pending) await active.restore();
+    return this.activeId === id;
   }
 
   async restoreActive() {

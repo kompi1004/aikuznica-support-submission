@@ -226,7 +226,7 @@ class ChatAPITests(unittest.IsolatedAsyncioTestCase):
         first_saved = await self.client.post("/api/v1/manager-requests", json=body)
         self.assertEqual(first_saved.status_code, 200, first_saved.text)
         self.assertEqual(first_saved.json(), {"manager_request_id": "queue-1", "conversation_id": conversation_id,
-                                              "status": "saved"})
+                                              "status": "saved", "mode": "operator"})
         snapshot = self.storage.manager_requests["queue-request"][2]
         self.assertEqual(snapshot["offers"][0]["price"], "61698")
         self.assertEqual(snapshot["requirements"]["users"]["value"], "10")

@@ -28,6 +28,10 @@ export class ChatSession {
     this.messages = [];
     this.requirements = {};
     this.busy = false;
+    this.refreshing = false;
+    this.revision = 0;
+    this.mode = "bot";
+    this.syncError = null;
     this.error = null;
     this.errorKind = null;
     this.managerSaved = read(store, "managerSaved");
@@ -45,7 +49,7 @@ export class ChatSession {
     try { value === null ? this.store.removeItem(key) : this.store.setItem(key, JSON.stringify(value)); } catch { /* Memory state remains usable when storage is unavailable. */ }
   }
 
-  changed() { this.onChange(this); }
+  changed(options) { this.onChange(this, options); }
 
   async submit(text) {
     if (this.busy || this.pending || typeof text !== "string" || !text.trim() || text.length > 12000) return false;
@@ -61,6 +65,7 @@ export class ChatSession {
     if (this.busy || !this.pending) return;
     const pending = this.pending;
     this.busy = true;
+    this.revision++;
     this.error = null;
     this.errorKind = null;
     this.changed();
@@ -70,9 +75,15 @@ export class ChatSession {
         if (pending.body.conversation_id && reply.conversation_id !== pending.body.conversation_id) {
           throw new ApiError("invalid_response", "Не удалось подтвердить ответ для текущего диалога.", { retryable: true });
         }
+        if (reply.role === "user" && (reply.mode !== "operator" || reply.text !== pending.body.message)) {
+          throw new ApiError("invalid_response", "Сохранение сообщения не подтверждено.", { retryable: true });
+        }
         this.conversationId = reply.conversation_id;
-        this.messages = this.messages.map(message => message.clientId === pending.body.request_id ? { ...message, pending: false } : message);
-        if (!this.messages.some(message => message.message_id === reply.message_id)) this.messages.push({ ...reply, role: "assistant" });
+        this.messages = this.messages.map(message => message.clientId === pending.body.request_id ? {
+          ...message, pending: false, ...(reply.role === "user" ? { message_id: reply.message_id } : {}),
+        } : message);
+        if (reply.role !== "user" && !this.messages.some(message => message.message_id === reply.message_id)) this.messages.push({ ...reply, role: "assistant" });
+        this.mode = reply.mode || this.mode;
         this.requirements = reply.requirements;
         this.remember("conversation", this.conversationId);
       } else {
@@ -84,6 +95,7 @@ export class ChatSession {
         this.conversationId = result.conversation_id;
         this.remember("conversation", this.conversationId);
         this.managerSaved = { ...result, conversationId: this.conversationId, messageId: pending.messageId };
+        this.mode = result.mode || this.mode;
         this.messages = this.messages.map(message => message.message_id === pending.messageId ? { ...message, manager_saved: result } : message);
         this.remember("managerSaved", this.managerSaved);
       }
@@ -114,19 +126,37 @@ export class ChatSession {
     return message;
   }
 
-  async restore() {
-    if (this.busy || this.pending || !this.conversationId) return;
-    this.busy = true;
-    this.error = null;
-    this.errorKind = "history";
-    this.changed();
+  async restore({ quiet = false } = {}) {
+    if (this.busy || this.pending || this.refreshing || !this.conversationId) return;
+    const revision = this.revision;
+    const target = this.conversationId;
+    this.refreshing = true;
+    if (!quiet) {
+      this.busy = true;
+      this.error = null;
+      this.errorKind = "history";
+      this.changed();
+    }
     try {
-      const history = await this.api.restoreConversation(this.conversationId);
+      const history = await this.api.restoreConversation(target);
+      if (this.revision !== revision || this.conversationId !== target || (quiet && (this.busy || this.pending))) return;
+      const changed = JSON.stringify(this.messages) !== JSON.stringify(history.messages) || this.mode !== (history.mode || this.mode) || this.syncError;
       this.messages = history.messages;
       this.requirements = history.requirements || {};
+      this.mode = history.mode || this.mode;
+      this.syncError = null;
+      if (quiet && changed) this.changed({ quiet: true });
     } catch (error) {
-      this.error = error instanceof ApiError && !(error.code === "service_error" && error.status === 404) ? error : new ApiError("history_unavailable", "История сейчас недоступна. Её можно попробовать загрузить позже.");
-    } finally { this.busy = false; this.changed(); }
+      if (this.revision !== revision || this.conversationId !== target) return;
+      if (quiet) {
+        const previous = this.syncError;
+        this.syncError = "Не удалось обновить переписку. Повторим обновление автоматически.";
+        if (previous !== this.syncError) this.changed({ quiet: true });
+      } else this.error = error instanceof ApiError && !(error.code === "service_error" && error.status === 404) ? error : new ApiError("history_unavailable", "История сейчас недоступна. Её можно попробовать загрузить позже.");
+    } finally {
+      this.refreshing = false;
+      if (!quiet) { this.busy = false; this.changed(); }
+    }
   }
 
   async requestManager() {
@@ -156,6 +186,9 @@ export class ChatSession {
     this.conversationId = null;
     this.messages = [];
     this.requirements = {};
+    this.mode = "bot";
+    this.revision++;
+    this.syncError = null;
     this.pending = null;
     this.error = null;
     this.errorKind = null;

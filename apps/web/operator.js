@@ -3,6 +3,7 @@ import { createOperatorApi } from "./lib/operator-api.js";
 import { createOperatorDemoApi } from "./lib/operator-demo.js";
 import { el, link, offerCard } from "./lib/view.js";
 import { operatorContext } from "./lib/operator-context.js";
+import { OperatorReplies } from "./lib/operator-replies.js";
 
 const $ = id => document.getElementById(id);
 const demo = new URL(location.href).searchParams.get("demo") === "1";
@@ -15,6 +16,10 @@ let requests = [];
 let botChats = [];
 let selected = null;
 const drafts = new Map();
+let replyStorage; try { replyStorage = sessionStorage; } catch { /* Keep requests in memory. */ }
+const replies = new OperatorReplies({ api, storage: replyStorage,
+  key: "softline-support:operator-pending:" + (window.SUPPORT_CONFIG?.apiBaseUrl || location.origin) });
+let polling = false;
 const timeLabel = value => Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" }).format(new Date(value)) : "";
 const dateLabel = value => Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "";
 const keyFor = row => row.manager_request_id || row.conversation_id;
@@ -37,12 +42,14 @@ function controls() {
   $("sign-out").hidden = !authenticated || demo;
   $("summary-toggle").disabled = !selected || busy;
   for (const button of document.querySelectorAll(".chat-list button")) button.disabled = busy;
-  const canReply = authenticated && demo && selected?.kind === "operator";
-  $("operator-message").disabled = !canReply || busy;
+  const canReply = authenticated && selected?.kind === "operator";
+  const pending = !demo && selected && replies.forConversation(selected.conversation_id);
+  $("operator-message").disabled = !canReply || busy || Boolean(pending);
   $("send-reply").disabled = !canReply || busy || !$("operator-message").value.trim();
+  $("send-reply").textContent = pending ? "Повторить отправку" : "Отправить";
   $("reply-note").textContent = !selected ? "Выберите обращение к оператору." :
     selected.kind === "bot" ? "С покупателем пока общается ИИ. Этот чат доступен для просмотра." :
-    !demo ? "Отправка ответов оператора пока не подключена." :
+    !demo ? pending ? "Ответ ещё не подтверждён. Повтор использует тот же запрос." : "Ответ сохраняется в переписке покупателя." :
     "Тестовый ответ · Enter — отправить · Shift + Enter — новая строка";
 }
 
@@ -74,7 +81,7 @@ function signOut() {
 
 async function perform(action) {
   if (busy) return;
-  const startedAt = epoch;
+  const startedAt = ++epoch;
   const current = () => startedAt === epoch;
   busy = true;
   $("operator-error").hidden = true;
@@ -102,7 +109,7 @@ function renderGroup(rows, listId, emptyId, countId) {
     button.setAttribute("aria-pressed", String(Boolean(selected && keyFor(selected) === keyFor(row))));
     const top = el("span", "queue-item-top");
     top.append(el("strong", "queue-number", row.title || "Обращение " + row.manager_request_id), el("span", "queue-time", timeLabel(row.created_at)));
-    const reason = el("span", "queue-reason", row.reason); reason.title = row.reason;
+    const reason = el("span", "queue-reason", row.reason || row.preview || ""); reason.title = row.reason || row.preview || "";
     button.append(top, reason, el("span", "queue-meta", row.manager_request_id || "Диалог с ИИ"));
     button.addEventListener("click", () => perform(current => loadChat(row, current, true)));
     item.append(button); return item;
@@ -111,8 +118,7 @@ function renderGroup(rows, listId, emptyId, countId) {
 function renderLists() {
   renderGroup(requests, "request-list", "queue-empty", "queue-count");
   renderGroup(botChats, "bot-list", "bot-empty", "bot-count");
-  $("bot-unavailable").hidden = demo;
-  if (!demo) { $("bot-empty").hidden = true; $("bot-count").textContent = "—"; }
+  $("bot-unavailable").hidden = true;
 }
 
 function messageElement(message) {
@@ -200,12 +206,17 @@ async function loadChat(metadata, current, navigate = false) {
   clearSelection("Загружаем диалог…");
   renderLists(); controls();
   let row;
-  try { row = await api.detail(keyFor(metadata)); }
+  try {
+    if (metadata.kind === "bot" && !demo) {
+      const history = await api.conversation(metadata.conversation_id);
+      row = { ...metadata, snapshot: { ...history, offers: [], reason: "", messages: history.messages } };
+    } else row = await api.detail(keyFor(metadata));
+  }
   catch (error) { if (current()) clearSelection("Диалог не загружен. Проверьте номер или повторите запрос."); throw error; }
   if (!current()) return;
   let history;
   let historyFallback = false;
-  try { history = await api.conversation(row.conversation_id); }
+  try { history = metadata.kind === "bot" && !demo ? row.snapshot : await api.conversation(row.conversation_id); }
   catch (error) {
     if (["unauthorized", "credentials_required"].includes(error.code)) throw error;
     historyFallback = true;
@@ -213,7 +224,7 @@ async function loadChat(metadata, current, navigate = false) {
   }
   if (!current()) return;
   selected = { ...row, kind: metadata.kind || "operator", title: metadata.title || row.title, messages: history.messages, historyFallback };
-  $("operator-message").value = drafts.get(selected.conversation_id) || "";
+  $("operator-message").value = (!demo && replies.forConversation(selected.conversation_id)?.text) || drafts.get(selected.conversation_id) || "";
   $("reply-result").hidden = true;
   renderLists(); renderConversation(); renderSummary();
   if (navigate) { $("queue-panel").dataset.mobileView = "chat"; if (innerWidth <= 760) $("conversation-title").focus(); }
@@ -221,11 +232,11 @@ async function loadChat(metadata, current, navigate = false) {
 
 async function refreshChats(current, autoSelect = false) {
   const previous = selected;
-  const [rows, bots] = await Promise.all([api.list(), demo ? api.listBotChats() : Promise.resolve([])]);
+  const [rows, bots] = await Promise.all([api.list(), api.listBotChats()]);
   if (!current()) return;
   requests = rows.map(row => ({ ...row, kind: "operator" })); botChats = bots;
   renderLists();
-  if (previous) await loadChat(previous, current);
+  if (previous) await loadChat(previous.kind === "bot" ? requests.find(row => row.conversation_id === previous.conversation_id) || previous : previous, current);
   else if (autoSelect && requests.length) await loadChat(requests[0], current);
 }
 
@@ -234,8 +245,10 @@ $("login-form").addEventListener("submit", event => {
   const key = $("operator-key").value; $("operator-key").value = "";
   perform(async current => {
     const rows = await api.signIn(key); if (!current()) return;
-    authenticated = true; requests = rows.map(row => ({ ...row, kind: "operator" })); renderLists();
+    authenticated = true; requests = rows.map(row => ({ ...row, kind: "operator" }));
+    botChats = await api.listBotChats(); if (!current()) return; renderLists();
     if (requests.length) await loadChat(requests[0], current);
+    else if (botChats.length) await loadChat(botChats[0], current);
   });
 });
 $("sign-out").addEventListener("click", signOut);
@@ -261,23 +274,56 @@ $("operator-message").addEventListener("keydown", event => {
 });
 $("operator-reply-form").addEventListener("submit", event => {
   event.preventDefault();
-  if (busy || !demo || selected?.kind !== "operator" || !$("operator-message").value.trim()) return;
+  if (busy || selected?.kind !== "operator" || !$("operator-message").value.trim()) return;
   const conversationId = selected.conversation_id;
   const text = $("operator-message").value;
   const requestId = crypto.randomUUID();
   perform(async current => {
-    const result = await api.reply(conversationId, text, requestId);
+    const result = demo ? await api.reply(conversationId, text, requestId) : await replies.send(conversationId, text);
     if (!current() || selected?.conversation_id !== conversationId) return;
-    if (result.delivery !== "local_preview" || result.conversation_id !== conversationId || result.message?.text !== text.trim()) throw new ApiError("invalid_response", "Тестовый ответ не подтверждён.");
-    selected.messages.push(result.message);
-    $("conversation-log").append(messageElement(result.message));
+    if (result.delivery !== (demo ? "local_preview" : "saved") || result.conversation_id !== conversationId || result.message?.text !== text.trim()) throw new ApiError("invalid_response", "Ответ не подтверждён.");
+    if (!selected.messages.some(message => message.message_id === result.message.message_id)) {
+      selected.messages.push(result.message);
+      $("conversation-log").append(messageElement(result.message));
+    }
     $("conversation-log").scrollTop = $("conversation-log").scrollHeight;
     drafts.delete(conversationId); $("operator-message").value = "";
-    $("reply-result").textContent = "Тестовый ответ добавлен в локальный предпросмотр.";
+    $("reply-result").textContent = demo ? "Тестовый ответ добавлен в локальный предпросмотр." : "Ответ сохранён в переписке покупателя.";
     $("reply-result").hidden = false;
     // The right-hand summary remains the immutable handoff snapshot.
   });
 });
+
+async function pollChats() {
+  if (demo || !authenticated || busy || polling || document.visibilityState !== "visible") return;
+  const startedAt = epoch;
+  const original = selected;
+  const current = () => authenticated && epoch === startedAt && !busy;
+  polling = true;
+  try {
+    const [rows, bots, history] = await Promise.all([api.list(), api.listBotChats(),
+      original ? api.conversation(original.conversation_id) : Promise.resolve(null)]);
+    if (!current()) return;
+    requests = rows.map(row => ({ ...row, kind: "operator" })); botChats = bots;
+    renderLists();
+    const transferred = original?.kind === "bot" && requests.find(row => row.conversation_id === original.conversation_id);
+    if (transferred && selected === original) { await loadChat(transferred, current); controls(); return; }
+    if (original && selected === original && history && JSON.stringify(selected.messages) !== JSON.stringify(history.messages)) {
+      const log = $("conversation-log");
+      const top = log.scrollTop; const atBottom = top + log.clientHeight >= log.scrollHeight - 60;
+      selected.messages = history.messages; selected.historyFallback = false;
+      renderConversation(); log.scrollTop = atBottom ? log.scrollHeight : top;
+    }
+  } catch (error) {
+    if (current()) {
+      if (["unauthorized", "credentials_required"].includes(error.code)) signOut();
+      $("operator-error").textContent = error.message || "Не удалось обновить переписку. Повторим обновление.";
+      $("operator-error").hidden = false;
+    }
+  } finally { polling = false; }
+}
+setInterval(pollChats, 4000);
+document.addEventListener("visibilitychange", pollChats);
 window.addEventListener("pagehide", signOut);
 controls();
 if (demo) {

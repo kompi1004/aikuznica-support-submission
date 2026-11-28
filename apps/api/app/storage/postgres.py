@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from hashlib import blake2b
 import logging
 from pathlib import Path
+from time import perf_counter
 from uuid import uuid4
 
 from psycopg import AsyncConnection
@@ -16,6 +17,7 @@ from ..agent import AgentError
 from ..api.chat import (
     ChatResponse, ConversationHistory, ConversationNotFound, HistoryMessage,
     RequestConflict, StoredTurn, TurnInProgress, UnknownConversationOffer,
+    OperatorNotRequested,
 )
 
 logger = logging.getLogger(__name__)
@@ -63,7 +65,7 @@ class PostgresChatStorage:
 
     async def _history(self, connection, conversation_id, *, lock=False):
         row = await (await connection.execute(
-            "SELECT conversation_id, messages, requirements FROM support_chat.conversations "
+            "SELECT conversation_id, messages, requirements, mode FROM support_chat.conversations "
             "WHERE conversation_id = %s" + (" FOR SHARE" if lock else ""), (conversation_id,)
         )).fetchone()
         if row is None:
@@ -92,8 +94,17 @@ class PostgresChatStorage:
                        ConversationHistory(conversation_id=target, messages=[], requirements={}))
             try:
                 # autocommit=True: SELECTs/locks above leave no open transaction during LLM I/O.
-                result = await run([m.model_dump(mode="json") for m in history.messages],
-                                   deepcopy(history.requirements))
+                if history.mode == "operator":
+                    started = perf_counter()
+                    from ..agent import TurnResult
+                    result = TurnResult(response={
+                        "text": message, "status": "answer", "offers": [], "sources": [],
+                        "requirements": deepcopy(history.requirements), "manager_reason": None,
+                    }, trace=[{"kind": "rule", "name": "customer_message_for_operator"}],
+                        usage=[], latency_ms=int((perf_counter() - started) * 1000))
+                else:
+                    result = await run([m.model_dump(mode="json") for m in history.messages],
+                                       deepcopy(history.requirements))
             except AgentError as exc:
                 # Keep known provider usage on failed attempts, without partial dialogue rows.
                 try:
@@ -110,9 +121,10 @@ class PostgresChatStorage:
             # Validate before persisting, so invalid output cannot poison future retries.
             response = ChatResponse.model_validate({
                 **result.response, "conversation_id": target, "message_id": message_id,
+                "role": "user" if history.mode == "operator" else "assistant", "mode": history.mode,
             }).model_dump(exclude={"conversation_id", "message_id"})
             now = datetime.now(timezone.utc)
-            messages = [*history.messages,
+            messages = [*history.messages, HistoryMessage(message_id=message_id, role="user", text=message, created_at=now)] if history.mode == "operator" else [*history.messages,
                         HistoryMessage(message_id=str(uuid4()), role="user", text=message, created_at=now),
                         HistoryMessage(message_id=message_id, role="assistant", created_at=now,
                                        **{k: response[k] for k in
@@ -153,6 +165,7 @@ class PostgresChatStorage:
                     history = ConversationHistory(conversation_id=target, messages=[], requirements={})
                 else:
                     target = request.conversation_id
+                    await self._reserve(connection, "conversation", target)
                     history = await self._history(connection, target, lock=True)
                 snapshot = build_snapshot(history)
                 if not isinstance(snapshot, dict) or snapshot.get("conversation_id") != target:
@@ -168,7 +181,55 @@ class PostgresChatStorage:
                     "VALUES (%s, %s, %s, %s, %s)",
                     (manager_id, request.request_id, Jsonb(original), target, Jsonb(snapshot)),
                 )
+                await connection.execute(
+                    "UPDATE support_chat.conversations SET mode = 'operator', updated_at = now() "
+                    "WHERE conversation_id = %s", (target,),
+                )
                 return manager_id
+
+    async def list_conversations(self, *, mode="bot", limit=100):
+        if mode not in ("bot", "operator") or type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("invalid conversation list filter")
+        async with self.connect() as connection:
+            rows = await (await connection.execute(
+                "SELECT conversation_id, mode, left(coalesce(messages->0->>'text', ''), 80) AS title, "
+                "left(coalesce(messages->-1->>'text', ''), 120) AS preview, created_at, updated_at "
+                "FROM support_chat.conversations WHERE mode = %s AND jsonb_array_length(messages) > 0 "
+                "ORDER BY updated_at DESC, conversation_id DESC LIMIT %s", (mode, limit),
+            )).fetchall()
+        return rows
+
+    async def save_operator_reply(self, *, conversation_id, request):
+        original = {"conversation_id": conversation_id, "text": request.text}
+        async with self.connect() as connection:
+            await self._reserve(connection, "operator-request", request.request_id)
+            saved = await (await connection.execute(
+                "SELECT original_input, response FROM support_chat.operator_replies WHERE request_id = %s",
+                (request.request_id,),
+            )).fetchone()
+            if saved:
+                if saved["original_input"] != original:
+                    raise RequestConflict
+                return saved["response"]
+            await self._reserve(connection, "conversation", conversation_id)
+            history = await self._history(connection, conversation_id)
+            if history.mode != "operator":
+                raise OperatorNotRequested
+            message = HistoryMessage(message_id=str(uuid4()), role="operator", text=request.text.strip(),
+                                     created_at=datetime.now(timezone.utc)).model_dump(mode="json")
+            response = {"conversation_id": conversation_id, "delivery": "saved", "message": message}
+            async with connection.transaction():
+                await connection.execute(
+                    "UPDATE support_chat.conversations SET messages = %s, updated_at = now() "
+                    "WHERE conversation_id = %s",
+                    (Jsonb([*[m.model_dump(mode="json") for m in history.messages], message]), conversation_id),
+                )
+                await connection.execute(
+                    "INSERT INTO support_chat.operator_replies "
+                    "(request_id, conversation_id, original_input, message_id, response) VALUES (%s, %s, %s, %s, %s)",
+                    (request.request_id, conversation_id, Jsonb(original), message["message_id"], Jsonb(response)),
+                )
+            return response
 
     async def list_manager_requests(self, *, limit=100):
         """Return newest saved request metadata; authorization belongs to the API caller."""

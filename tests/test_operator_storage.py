@@ -14,7 +14,7 @@ class OperatorStorageTests(unittest.IsolatedAsyncioTestCase):
         self.storage = PostgresChatStorage(DSN)
         await self.storage.migrate()
         async with self.storage.connect() as connection:
-            await connection.execute("TRUNCATE support_chat.turn_failures, support_chat.manager_requests, "
+            await connection.execute("TRUNCATE support_chat.operator_replies, support_chat.turn_failures, support_chat.manager_requests, "
                                      "support_chat.turns, support_chat.conversations")
 
     def request(self, request_id="direct", reason="Нужна отсрочка", offer_ids=None):
@@ -89,7 +89,7 @@ class OperatorStorageTests(unittest.IsolatedAsyncioTestCase):
         await self.storage.execute_turn(conversation_id=original["conversation_id"], request_id="later",
                                         message="Нужен MDaemon", run=run)
         self.assertEqual(await self.storage.read_manager_request(first), original)
-        self.assertEqual(len((await self.storage.read_conversation(original["conversation_id"])).messages), 2)
+        self.assertEqual(len((await self.storage.read_conversation(original["conversation_id"])).messages), 1)
         with self.assertRaises(ManagerRequestNotFound):
             await self.storage.read_manager_request("missing")
         for limit in (0, 101, True, "1"):

@@ -244,3 +244,5 @@ button,a { transition:background-color .15s,color .15s,border-color .15s; }
 @media(prefers-reduced-motion:reduce) {
   * { scroll-behavior:auto!important; animation:none!important; transition:none!important; }
 }
+:root { --conversation-status-color: #596577; }
+.conversation-mode { margin: 0 0 .5rem; font-size: .85rem; color: var(--conversation-status-color); }

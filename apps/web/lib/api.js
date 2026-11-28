@@ -15,7 +15,9 @@ const id = value => typeof value === "string" && value.length > 0 && value.lengt
 export function validateChatReply(reply) {
   if (!object(reply) || !id(reply.conversation_id) || !id(reply.message_id) ||
       typeof reply.text !== "string" || !statuses.has(reply.status) ||
-      !Array.isArray(reply.offers) || !Array.isArray(reply.sources) || !object(reply.requirements)) {
+      !Array.isArray(reply.offers) || !Array.isArray(reply.sources) || !object(reply.requirements) ||
+      (reply.role != null && !["assistant", "user"].includes(reply.role)) ||
+      (reply.mode != null && !["bot", "operator"].includes(reply.mode))) {
     throw new ApiError("invalid_response", "Ответ не удалось прочитать. Повторите исходный запрос.", { retryable: true });
   }
   return reply;
@@ -69,7 +71,8 @@ export function createApi({ baseUrl = "", fetchImpl = globalThis.fetch, timeoutM
       const body = await call("/api/v1/conversations/" + encodeURIComponent(conversationId));
       if (!object(body) || !Array.isArray(body.messages) ||
           (body.conversation_id && body.conversation_id !== conversationId) ||
-          body.messages.some(message => !object(message) || !["user", "assistant"].includes(message.role) || typeof message.text !== "string" || !id(message.message_id))) {
+          (body.mode != null && !["bot", "operator"].includes(body.mode)) ||
+          body.messages.some(message => !object(message) || !["user", "assistant", "operator"].includes(message.role) || typeof message.text !== "string" || !id(message.message_id))) {
         throw new ApiError("invalid_history", "Историю диалога не удалось прочитать.");
       }
       return body;

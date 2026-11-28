@@ -39,13 +39,13 @@ function renderChatList() {
   $("conversation-list").replaceChildren(...workspace.cards.map(chat => {
     const li = el("li");
     const button = el("button", "conversation-card");
-    button.type = "button"; button.dataset.chatId = chat.id; button.disabled = session.busy;
+    button.type = "button"; button.dataset.chatId = chat.id;
     button.setAttribute("aria-pressed", String(chat.id === workspace.activeId));
     button.append(el("strong", "conversation-card-title", chat.title), el("span", "conversation-card-preview", chat.preview || "Пока нет сообщений"));
-    const state = { busy: "Готовим ответ…", pending: "Ответ не подтверждён · можно повторить", saved: "Обращение сохранено", error: "История временно недоступна" }[chat.state];
+    const state = { busy: chat.mode === "operator" ? "Сохраняем сообщение…" : "Готовим ответ…", pending: "Ответ не подтверждён · можно повторить", saved: "Обращение сохранено", error: "История временно недоступна" }[chat.state];
     if (state) button.append(el("span", "conversation-card-state" + (chat.state === "pending" ? " needs-attention" : ""), state));
     button.addEventListener("click", async () => {
-      if (await workspace.activateChat(chat.id)) {
+      if (await workspace.activateChat(chat.id) && workspace.activeId === chat.id) {
         if ($("chat-history-dialog").open) $("chat-history-dialog").close();
         $("message").focus();
       }
@@ -62,12 +62,12 @@ function savedRequestContent(saved) {
 
 function renderMessage(message, lastAssistant) {
   const article = el("article", "message " + (message.role === "user" ? "user" : "assistant"));
-  const avatar = el("span", "avatar", message.role === "user" ? "Вы" : "ИИ");
+  const avatar = el("span", "avatar", message.role === "user" ? "Вы" : message.role === "operator" ? "ОП" : "ИИ");
   avatar.setAttribute("aria-hidden", "true");
   article.append(avatar);
   const content = el("div", "message-content");
-  content.append(el("p", "message-label", message.role === "user" ? "Вы" : "Помощник"), el("p", "message-text", message.text));
-  if (message.pending) content.append(el("p", "pending-label", "Ответ ещё не подтверждён"));
+  content.append(el("p", "message-label", message.role === "user" ? "Вы" : message.role === "operator" ? "Оператор" : "Помощник"), el("p", "message-text", message.text));
+  if (message.pending) content.append(el("p", "pending-label", session.mode === "operator" ? "Сохранение сообщения ещё не подтверждено" : "Ответ ещё не подтверждён"));
   if (Array.isArray(message.offers) && message.offers.length) {
     const offers = el("div", "offers");
     for (const offer of message.offers.filter(value => value && typeof value === "object")) offers.append(offerCard(offer));
@@ -102,7 +102,14 @@ function updateSend() {
   $("send").disabled = session.busy || Boolean(session.pending) || !$("message").value.trim();
 }
 
-function render() {
+function render(_workspace, changedChatId, options = {}) {
+  if (changedChatId && changedChatId !== workspace.activeId) {
+    renderChatList();
+    return;
+  }
+  const scroll = $("conversation-scroll");
+  const previousTop = scroll.scrollTop;
+  const wasAtBottom = scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 60;
   session = workspace.session;
   if (renderedChatId !== workspace.activeId) {
     renderedChatId = workspace.activeId;
@@ -118,7 +125,9 @@ function render() {
   $("manager-confirmation").hidden = !unmatchedSaved;
   $("manager-confirmation").replaceChildren(...(unmatchedSaved ? savedRequestContent(session.managerSaved) : []));
   $("thinking").hidden = !session.busy;
-  $("thinking-text").textContent = session.pending?.kind === "manager" ? "Сохраняем запрос…" : session.errorKind === "history" && !session.pending ? "Загружаем историю…" : "Готовим ответ…";
+  $("thinking-text").textContent = session.pending?.kind === "manager" ? "Сохраняем запрос…" : session.errorKind === "history" && !session.pending ? "Загружаем историю…" : session.mode === "operator" ? "Сохраняем сообщение…" : "Готовим ответ…";
+  $("conversation-mode").hidden = session.mode !== "operator" && !session.syncError;
+  $("conversation-mode").textContent = session.syncError || "Диалог передан оператору. Новые сообщения сохраняются для команды; ответы появятся здесь.";
   $("error-panel").hidden = !session.error;
   $("error-message").textContent = session.error?.message || "";
   $("retry").hidden = !session.error || (session.errorKind !== "history" && !session.error.retryable);
@@ -126,8 +135,6 @@ function render() {
   $("retry").disabled = session.busy;
   $("edit-message").hidden = !session.error?.editable || session.pending?.kind !== "chat";
   $("message").disabled = session.busy || Boolean(session.pending);
-  $("new-chat").disabled = session.busy;
-  $("new-chat-from-history").disabled = session.busy;
   const managerPending = session.pending?.kind === "manager";
   $("operator-reason").disabled = session.busy || managerPending;
   $("operator-submit").disabled = session.busy || Boolean(session.pending);
@@ -139,9 +146,9 @@ function render() {
   $("requirements").hidden = !entries.length;
   $("requirements-list").replaceChildren(...entries.flatMap(([key, item]) => [el("dt", "", { product: "Продукт", users: "Количество", updates: "Обновления" }[key] || key), el("dd", "", String(item.value))]));
   updateSend();
-  const scroll = $("conversation-scroll");
   const last = $("messages").lastElementChild;
-  if (!session.messages.length) scroll.scrollTop = 0;
+  if (options.quiet && !wasAtBottom) scroll.scrollTop = previousTop;
+  else if (!session.messages.length) scroll.scrollTop = 0;
   else if (last && last.offsetHeight > scroll.clientHeight - 30 && !last.querySelector(".saved-request")) {
     scroll.scrollTop += last.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 18;
   } else scroll.scrollTop = scroll.scrollHeight;
@@ -208,10 +215,20 @@ $("contact-operator").addEventListener("click", () => openOperator());
 $("operator-cancel").addEventListener("click", () => $("operator-dialog").close());
 $("operator-form").addEventListener("submit", async event => {
   event.preventDefault();
-  const sent = await session.requestOperator($("operator-reason").value, { messageId: operatorMessageId });
-  if (sent && !session.pending) $("operator-dialog").close();
+  const active = session;
+  const sent = await active.requestOperator($("operator-reason").value, { messageId: operatorMessageId });
+  if (workspace.session === active && sent && !active.pending) $("operator-dialog").close();
 });
 $("operator-form-retry").addEventListener("click", async () => {
-  await session.retry();
-  if (!session.pending) $("operator-dialog").close();
+  const active = session;
+  await active.retry();
+  if (workspace.session === active && !active.pending) $("operator-dialog").close();
 });
+
+if (!demo) {
+  const refreshHistory = () => {
+    if (document.visibilityState === "visible") workspace.session.restore({ quiet: true });
+  };
+  setInterval(refreshHistory, 4000);
+  document.addEventListener("visibilitychange", refreshHistory);
+}

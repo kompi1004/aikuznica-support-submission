@@ -3,6 +3,7 @@
 import asyncio
 import os
 import signal
+import subprocess
 import sys
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -26,7 +27,7 @@ class PostgresStorageTests(unittest.IsolatedAsyncioTestCase):
         self.storage = PostgresChatStorage(DSN)
         await self.storage.migrate()
         async with self.storage.connect() as connection:
-            await connection.execute("TRUNCATE support_chat.turn_failures, support_chat.manager_requests, "
+            await connection.execute("TRUNCATE support_chat.operator_replies, support_chat.turn_failures, support_chat.manager_requests, "
                                      "support_chat.turns, support_chat.conversations")
         app = FastAPI()
         app.include_router(create_chat_router(engine=self.engine, storage=self.storage,
@@ -170,7 +171,9 @@ class PostgresStorageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_process_death_releases_reservation(self):
         program = '''
-import asyncio, os
+import asyncio, os, sys
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 from apps.api.app.storage import PostgresChatStorage
 async def stalled(*args):
     print("reserved", flush=True)
@@ -178,13 +181,14 @@ async def stalled(*args):
 asyncio.run(PostgresChatStorage(os.environ["SUPPORT_CHAT_TEST_DSN"]).execute_turn(
     conversation_id=None, request_id="killed", message="MDaemon", run=stalled))
 '''
-        child = await asyncio.create_subprocess_exec(sys.executable, "-c", program, stdout=asyncio.subprocess.PIPE)
+        child = subprocess.Popen([sys.executable, "-c", program], stdout=subprocess.PIPE)
         try:
-            self.assertEqual(await asyncio.wait_for(child.stdout.readline(), 10), b"reserved\n")
+            self.assertEqual((await asyncio.wait_for(asyncio.to_thread(child.stdout.readline), 10)).strip(), b"reserved")
         finally:
-            if child.returncode is None:
-                child.send_signal(signal.SIGKILL)
-            await child.wait()
+            if child.poll() is None:
+                child.kill()
+            await asyncio.to_thread(child.wait)
+            child.stdout.close()
         await self.storage.execute_turn(conversation_id=None, request_id="killed", message="MDaemon",
                                         run=AsyncMock(return_value=self.result()))
 

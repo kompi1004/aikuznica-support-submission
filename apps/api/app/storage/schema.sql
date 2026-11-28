@@ -38,3 +38,23 @@ CREATE TABLE IF NOT EXISTS support_chat.turn_failures (
     usage jsonb NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE support_chat.conversations ADD COLUMN IF NOT EXISTS mode text NOT NULL
+    DEFAULT 'bot' CHECK (mode IN ('bot', 'operator'));
+
+UPDATE support_chat.conversations AS c SET mode = 'operator'
+WHERE mode = 'bot' AND EXISTS (
+    SELECT 1 FROM support_chat.manager_requests AS r WHERE r.conversation_id = c.conversation_id
+);
+
+CREATE INDEX IF NOT EXISTS conversations_mode_updated_idx
+    ON support_chat.conversations (mode, updated_at DESC, conversation_id);
+
+CREATE TABLE IF NOT EXISTS support_chat.operator_replies (
+    request_id text PRIMARY KEY,
+    conversation_id text NOT NULL REFERENCES support_chat.conversations,
+    original_input jsonb NOT NULL,
+    message_id text NOT NULL UNIQUE,
+    response jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);

@@ -40,6 +40,8 @@ class ChatResponse(BaseModel):
     sources: list[dict]
     requirements: dict
     manager_reason: str | None
+    role: Literal["assistant", "user"] = "assistant"
+    mode: Literal["bot", "operator"] = "bot"
 
 
 class ChatError(BaseModel):
@@ -50,7 +52,7 @@ class ChatError(BaseModel):
 
 class HistoryMessage(BaseModel):
     message_id: Identifier
-    role: Literal["user", "assistant"]
+    role: Literal["user", "assistant", "operator"]
     text: str
     offers: list[dict] = Field(default_factory=list)
     sources: list[dict] = Field(default_factory=list)
@@ -63,6 +65,32 @@ class ConversationHistory(BaseModel):
     conversation_id: Identifier
     messages: list[HistoryMessage]
     requirements: dict
+    mode: Literal["bot", "operator"] = "bot"
+
+
+class ConversationSummary(BaseModel):
+    conversation_id: Identifier
+    mode: Literal["bot", "operator"]
+    title: str
+    preview: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ConversationList(BaseModel):
+    conversations: list[ConversationSummary]
+
+
+class OperatorReplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: MessageText
+    request_id: Identifier
+
+
+class SavedOperatorReply(BaseModel):
+    conversation_id: Identifier
+    delivery: Literal["saved"] = "saved"
+    message: HistoryMessage
 
 
 class ManagerRequest(BaseModel):
@@ -78,6 +106,7 @@ class SavedManagerRequest(BaseModel):
     manager_request_id: Identifier
     conversation_id: Identifier
     status: Literal["saved"] = "saved"
+    mode: Literal["operator"] = "operator"
 
 
 class ManagerRequestSummary(BaseModel):
@@ -131,6 +160,10 @@ class ManagerRequestNotFound(Exception):
     """The requested operator queue record does not exist."""
 
 
+class OperatorNotRequested(Exception):
+    """An operator may reply only after an explicit handoff."""
+
+
 class ChatStorage(Protocol):
     async def execute_turn(
         self, *, conversation_id: str | None, request_id: str, message: str, run: RunTurn
@@ -167,6 +200,13 @@ class ChatStorage(Protocol):
 
     async def list_manager_requests(self, limit: int = 100) -> list[dict]:
         """Return recent metadata only, most recent first."""
+        ...
+
+    async def list_conversations(self, *, mode: str = "bot", limit: int = 100) -> list[dict]:
+        ...
+
+    async def save_operator_reply(self, *, conversation_id: str, request: OperatorReplyRequest) -> dict:
+        """Append a durable operator message, or replay the original request_id."""
         ...
 
 
@@ -340,6 +380,35 @@ def create_chat_router(
             return error_response(500, "internal_error", "Не удалось сохранить запрос.", payload.request_id)
 
     operator = APIRouter(prefix="/internal", route_class=OperatorRoute)
+
+    @operator.get("/conversations", response_model=ConversationList)
+    async def list_conversations(mode: Literal["bot", "operator"] = "bot",
+                                 limit: Annotated[int, Query(ge=1, le=100)] = 100):
+        try:
+            return ConversationList(conversations=await storage.list_conversations(mode=mode, limit=limit))
+        except Exception as exc:
+            logger.error("Conversation list error type=%s", type(exc).__name__)
+            return error_response(500, "internal_error", "Не удалось загрузить список диалогов.", None)
+
+    @operator.post("/conversations/{conversation_id}/messages", response_model=SavedOperatorReply)
+    async def reply_to_conversation(conversation_id: Identifier, payload: OperatorReplyRequest):
+        try:
+            result = SavedOperatorReply.model_validate(await storage.save_operator_reply(
+                conversation_id=conversation_id, request=payload))
+            if result.conversation_id != conversation_id:
+                raise ValueError("mismatched_conversation")
+            return result
+        except ConversationNotFound:
+            return error_response(404, "conversation_not_found", "Диалог не найден.", payload.request_id)
+        except OperatorNotRequested:
+            return error_response(409, "operator_not_requested", "Покупатель ещё не обращался к оператору.", payload.request_id)
+        except RequestConflict:
+            return error_response(409, "request_conflict", "Этот номер запроса уже использован.", payload.request_id)
+        except TurnInProgress:
+            return error_response(409, "turn_in_progress", "Диалог обновляется. Повторите тот же запрос.", payload.request_id)
+        except Exception as exc:
+            logger.error("Operator reply error type=%s request_id=%r", type(exc).__name__, payload.request_id)
+            return error_response(500, "internal_error", "Сохранение ответа не подтверждено. Повторите запрос.", payload.request_id)
 
     @operator.get("/manager-requests", response_model=ManagerRequestList,
                   responses={code: {"model": ChatError} for code in (401, 422, 500)})
